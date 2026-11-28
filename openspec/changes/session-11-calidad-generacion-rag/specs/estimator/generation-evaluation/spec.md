@@ -1,0 +1,125 @@
+## ADDED Requirements
+
+### Requirement: Golden set de generación
+El repositorio SHALL versionar un golden set de generación con transcripciones, una respuesta de referencia (`ground_truth`) escrita a partir de los presupuestos históricos y los presupuestos que la respaldan. Las consultas SHALL ser el mismo input que recibe `POST /v1/estimate/from-transcript`.
+
+#### Scenario: Estructura de cada caso
+- **WHEN** se carga el golden set
+- **THEN** cada consulta tiene `id`, `transcript`, `ground_truth` y `relevant_budget_ids`.
+
+### Requirement: Recolección sobre el pipeline canónico
+La recolección de muestras SHALL ejecutar cada consulta del golden set por el MISMO pipeline de estimación que atiende
+a `POST /v1/estimate/from-transcript` (reformulación, recuperación, ensamblado y aumentación, generación, reintento de
+citas, reparación de coherencia, gate de alucinaciones y ajuste de confianza), sin reimplementar la generación. La
+muestra SHALL contener la estimación FINAL que entrega el pipeline, no una generación intermedia descartada, y como
+contextos los chunks que realmente vio el modelo, con los efectos de la compresión y la reordenación, distintos de los
+chunks recuperados inicialmente. El informe del gate SHALL reutilizarse de la propia ejecución, sin invocar de nuevo al
+juez, y las citas colgantes SHALL calcularse sobre la estimación final. Cada muestra SHALL depender solo de su propia
+ejecución, de modo que consultas concurrentes no mezclen contextos, estimaciones ni informes. La recolección con
+`--collect-only` SHALL terminar sin invocar al juez de RAGAS, y RAGAS SHALL ejecutarse solo desde los scripts, nunca
+desde `pytest`.
+
+#### Scenario: Estimación final tras el reintento de citas
+- **WHEN** la primera generación cita un id inexistente y el reintento lo corrige
+- **THEN** la muestra contiene la estimación del reintento y no registra citas colgantes.
+
+#### Scenario: Contextos realmente usados
+- **WHEN** la aumentación está habilitada
+- **THEN** los contextos de la muestra son los chunks comprimidos y reordenados que recibió el modelo, y se registran aparte los ids recuperados.
+
+#### Scenario: Citas persistentes
+- **WHEN** el reintento sigue citando un id inexistente
+- **THEN** la muestra cuenta la cita colgante y la confianza queda en `low`.
+
+#### Scenario: Reutilización del informe del gate
+- **WHEN** el gate está habilitado y la recolección pide el juez
+- **THEN** el juez se invoca una sola vez por estimación y la muestra usa ese informe.
+
+#### Scenario: Contexto insuficiente
+- **WHEN** la recuperación no supera el umbral
+- **THEN** la muestra no tiene contextos, su respuesta indica contexto insuficiente y no se aplica el gate.
+
+#### Scenario: Consultas concurrentes
+- **WHEN** dos consultas se recolectan a la vez con el mismo orquestador
+- **THEN** cada muestra solo contiene su propia estimación, sus contextos y su informe.
+
+#### Scenario: Solo recolección
+- **WHEN** se ejecuta la recolección con `--collect-only`
+- **THEN** se escribe el archivo de muestras y no se puntúa.
+
+### Requirement: Fallos y resultados incompletos
+Una consulta que el pipeline no puede resolver SHALL NOT producir una muestra: SHALL registrarse con su identificador y el
+tipo (saneado) del error, y la ejecución SHALL terminar con código distinto de cero sin puntuar ni versionar nada. Una
+puntuación SHALL aceptarse solo si existe una fila por muestra y todas las métricas aplicables tienen valor; una métrica
+sin valor (NaN) o un fallo de un trabajo de RAGAS SHALL impedir la línea base y hacer fallar el gate.
+
+#### Scenario: Fallo del pipeline
+- **WHEN** la generación de una consulta falla
+- **THEN** esa consulta no genera muestra, se registra en `failures` y el proceso sale con código distinto de cero.
+
+#### Scenario: Métrica sin valor
+- **WHEN** el puntuador devuelve una métrica sin valor para una muestra
+- **THEN** no se escribe la línea base y el gate falla indicando la muestra y la métrica.
+
+### Requirement: Configuración reproducible y evidencia protegida
+Las muestras y la línea base SHALL registrar un manifiesto sin secretos con la fecha, el commit del código evaluado, las
+versiones de las dependencias relevantes, la identidad y el hash del golden set y del corpus (fuente e indexado, con
+dimensión de los embeddings), los modelos efectivos de cada etapa, la configuración de recuperación, los toggles del gate
+y de la aumentación, la temperatura, la caché, los límites de RAGAS, las métricas y el número de muestras. El
+manifiesto SHALL NOT incluir credenciales ni cadenas de conexión. Una ejecución SHALL NOT sobrescribir muestras ni una
+línea base existentes salvo petición explícita, y SHALL negarse antes de consumir llamadas.
+
+#### Scenario: Manifiesto sin secretos
+- **WHEN** se construye el manifiesto con una clave y una URL de base de datos configuradas
+- **THEN** no contiene ninguna de las dos y sí los modelos, toggles y límites efectivos.
+
+#### Scenario: Evidencia existente
+- **WHEN** el archivo de salida o la línea base ya existen
+- **THEN** la ejecución termina con código 2 sin llamar al pipeline.
+
+### Requirement: Límites operativos de RAGAS
+La puntuación SHALL configurar explícitamente la concurrencia (2), los intentos por operación (2) y el tiempo de espera
+por solicitud (120 s) de RAGAS, SHALL fijar en cero los reintentos propios del SDK del evaluador y SHALL abortar ante la
+primera excepción de un trabajo. Estos límites acotan la amplificación por reintentos y la concurrencia; SHALL NOT
+presentarse como un límite de gasto.
+
+#### Scenario: Límites aplicados
+- **WHEN** se puntúa una muestra
+- **THEN** `evaluate` recibe `max_workers=2`, `max_retries=2`, `timeout=120` y `raise_exceptions=true`.
+
+### Requirement: Línea base con las cuatro métricas
+La línea base SHALL calcular `faithfulness`, `answer_relevancy`, `context_precision` y `context_recall` como media por métrica ignorando las muestras sin valor, y registrar el modelo del juez, el número de consultas, los resultados por consulta y las comprobaciones propias. SHALL versionarse como JSON más un informe Markdown con `--write-baseline`.
+
+#### Scenario: Línea base escrita
+- **WHEN** se ejecuta con `--write-baseline`
+- **THEN** se escriben el JSON y el informe con las cuatro medias y las comprobaciones.
+
+### Requirement: Gate de regresión
+El modo `--gate` SHALL puntuar el golden set y salir con código distinto de cero si alguna métrica cae más de 0,05 por debajo de la línea base, si una métrica no pudo calcularse o si aparece alguna cita colgante, e imprimir `PASS` o `FAIL` con el motivo. Una caída exactamente igual a 0,05 SHALL ser admisible y una mejora nunca SHALL ser regresión. Sin línea base SHALL salir con código 2 y un aviso en stderr. El gate SHALL recolectar y puntuar por su cuenta, sin reutilizar las muestras de la línea base.
+
+#### Scenario: Caída superior a la tolerancia
+- **WHEN** una métrica cae 0,06 respecto a la línea base
+- **THEN** el gate sale con 1 e imprime `FAIL`.
+
+#### Scenario: Caída igual a la tolerancia
+- **WHEN** una métrica cae exactamente 0,05
+- **THEN** el gate no la considera regresión.
+
+#### Scenario: Cita colgante
+- **WHEN** aparece una cita colgante
+- **THEN** el gate falla aunque las métricas no caigan.
+
+#### Scenario: Sin línea base
+- **WHEN** no existe la línea base
+- **THEN** el gate sale con código 2.
+
+#### Scenario: Ejecución independiente
+- **WHEN** se ejecuta el gate tras escribir la línea base
+- **THEN** el pipeline y el puntuador se ejecutan de nuevo sobre todo el golden set.
+
+### Requirement: Modo monitor sin referencia
+El modo `--monitor` SHALL calcular solo `faithfulness` y `answer_relevancy` sobre una muestra reproducible de consultas, sin `ground_truth`, imprimir las medias y salir siempre con 0.
+
+#### Scenario: Monitor no bloquea
+- **WHEN** las métricas son bajas
+- **THEN** el monitor imprime las medias y sale con 0.

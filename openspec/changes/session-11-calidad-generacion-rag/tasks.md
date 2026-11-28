@@ -24,7 +24,7 @@ Docker desde la raíz (`docker compose -f docker-compose.verify.yml run --rm …
 
 - [x] 4.1 Implementar compresión extractiva y reordenación de bordes e integrarlas tras el truncado; verificar ids preservados y extremos fuertes
 - [x] 4.2 Implementar la dispersión y el rango (LLM + determinista) en horas por tarea; verificar el caso 40 h/90 h, el caso coherente y el *fallback* sin LLM
-- [ ] 4.3 Portar `scripts/build_contradictions_s11.py` (idempotente); verificar ejecutándolo dos veces contra el stack sin duplicar
+- [x] 4.3 Portar `scripts/build_contradictions_s11.py` (idempotente); verificar ejecutándolo dos veces contra el stack sin duplicar
 
 ## 5. Expansión del corpus
 
@@ -41,4 +41,4 @@ Docker desde la raíz (`docker compose -f docker-compose.verify.yml run --rm …
 ## 7. Documentación e integración
 
 - [x] 7.1 Documentar citas por línea, *gate*, aumentación, rangos, expansión y RAGAS en `README.md`/`ARCHITECTURE.md`; verificar que los ejemplos documentados responden
-- [x] 7.2 Ejecutar `api-test`, `api-lint` y `openspec validate --all --strict` en Docker y verificar que todo queda en verde
+- [ ] 7.2 Ejecutar `api-test`, `api-lint` y `openspec validate --all --strict` en Docker y verificar que todo queda en verde

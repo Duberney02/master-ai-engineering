@@ -34,6 +34,19 @@ METRICS = ("faithfulness", "answer_relevancy", "context_precision", "context_rec
 REFERENCE_FREE = ("faithfulness", "answer_relevancy")
 JUDGE_MODEL = os.getenv("RAGAS_JUDGE_MODEL", "gpt-4o-mini")
 EMBEDDING_MODEL = os.getenv("RAGAS_EMBEDDING_MODEL", "text-embedding-3-small")
+# Límites operativos (RAGAS 0.3.1): `max_workers` = solicitudes concurrentes en vuelo; `max_retries` = INTENTOS
+# totales por operación (tenacity `stop_after_attempt`: 2 es un intento y un reintento); `timeout` = segundos por
+# solicitud (se vuelca en `request_timeout` del LLM y de los embeddings). El SDK de OpenAI reintenta por su cuenta (por
+# defecto 2): aquí se fija en 0 para que RAGAS sea la única capa que reintenta y el máximo sea 2 solicitudes por
+# operación. NO son un límite de gasto: acotan la amplificación por reintentos y la concurrencia, no el consumo total.
+RAGAS_RUN_CONFIG = {"max_workers": 2, "max_retries": 2, "timeout": 120}
+SDK_MAX_RETRIES = 0
+
+
+def has_real_key() -> bool:
+    """True si `OPENAI_API_KEY` parece real (el juez de RAGAS es un LLM): vacía o `sk-test*` es una clave ficticia."""
+    key = os.getenv("OPENAI_API_KEY", "")
+    return bool(key) and not key.startswith("sk-test")
 
 
 def _number(value: object) -> float | None:
@@ -59,6 +72,7 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
     from ragas.embeddings import LangchainEmbeddingsWrapper
     from ragas.llms import LangchainLLMWrapper
     from ragas.metrics import answer_relevancy, context_precision, context_recall, faithfulness
+    from ragas.run_config import RunConfig
 
     available = {
         "faithfulness": faithfulness,
@@ -66,8 +80,9 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
         "context_precision": context_precision,
         "context_recall": context_recall,
     }
-    llm = LangchainLLMWrapper(ChatOpenAI(model=JUDGE_MODEL, temperature=0))
-    embeddings = LangchainEmbeddingsWrapper(OpenAIEmbeddings(model=EMBEDDING_MODEL))
+    llm = LangchainLLMWrapper(ChatOpenAI(model=JUDGE_MODEL, temperature=0, max_retries=SDK_MAX_RETRIES))
+    embeddings = LangchainEmbeddingsWrapper(OpenAIEmbeddings(model=EMBEDDING_MODEL, max_retries=SDK_MAX_RETRIES))
+    run_config = RunConfig(**RAGAS_RUN_CONFIG)
 
     rows: list[dict[str, float | None]] = [{} for _ in samples]
     with_reference = [i for i, sample in enumerate(samples) if sample.get("reference")]
@@ -89,7 +104,13 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
             ]
         )
         result = evaluate(
-            dataset, metrics=[available[m] for m in group_metrics], llm=llm, embeddings=embeddings, show_progress=False
+            dataset,
+            metrics=[available[m] for m in group_metrics],
+            llm=llm,
+            embeddings=embeddings,
+            run_config=run_config,
+            raise_exceptions=True,  # un trabajo fallido aborta la puntuación: no se convierte en NaN silencioso
+            show_progress=False,
         )
         frame = result.to_pandas()
         for position, index in enumerate(group):
@@ -105,7 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--metrics", nargs="+", default=list(METRICS), choices=METRICS)
     args = parser.parse_args(argv)
 
-    if not os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY", "").startswith("sk-test"):
+    if not has_real_key():
         print("ERROR: hace falta una OPENAI_API_KEY real (el juez de RAGAS es un LLM).", file=sys.stderr)
         return 2
     samples = json.loads(args.samples.read_text(encoding="utf-8"))

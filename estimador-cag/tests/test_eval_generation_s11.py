@@ -51,16 +51,18 @@ def write_baseline(tmp_path: Path, metrics: dict | None = None) -> Path:
 
 
 def pipeline_estimator(golden_count: int = 6, *, dangling: bool = False):
-    """Orquestador real: por consulta, una reformulación y una generación guionizadas."""
+    """Orquestador real: por consulta, una reformulación y una generación guionizadas (dos con `dangling`)."""
     chunks = [make_chunk(1), make_chunk(2, 0.3)]
     outcomes = []
     for _ in range(golden_count):
         outcomes += [BRIEF, estimate_payload(source_ids=(1,))]
         if dangling:
-            outcomes[-1] = estimate_payload(
+            # El pipeline canónico reintenta UNA vez la generación con citas colgantes: aquí persisten en el reintento.
+            stubborn = estimate_payload(
                 source_ids=(1,),
                 modules=[{"name": "Pagos", "description": None, "tasks": [line_task(chunk_ids=(999,))]}],
             )
+            outcomes[-1:] = [stubborn, stubborn]
     return build_estimator(ScriptedGenerator(*outcomes), FakeRetriever(chunks))
 
 

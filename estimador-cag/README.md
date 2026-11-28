@@ -785,6 +785,18 @@ grupo `dev` (con `langchain-community<0.4`, que `ragas 0.3` exige) y **nunca** s
 lógica del gate (umbrales, código de salida) con métricas falsas. `evals/ragas_baseline_s11.json` lo genera cada
 equipo con **sus** claves: sin él, `--gate` termina con código `2` explicando cómo crearlo.
 
+La recolección usa el pipeline canónico (`GroundedEstimator.estimate_with_evidence`, el mismo recorrido que
+`estimate_from_transcript`): la muestra lleva la estimación final, los contextos realmente usados (con compresión y
+reordenación) y reutiliza el informe del gate. Para evaluar la Sesión 11 hay que activar explícitamente
+`HALLUCINATION_GATE_ENABLED` y `AUGMENTATION_ENABLED` en el entorno del script (sus valores predeterminados siguen
+apagados); la baseline registra la configuración efectiva en `manifest`. Un fallo del pipeline o una métrica sin valor
+detienen la ejecución sin versionar nada, y las salidas existentes no se sobrescriben sin `--overwrite-existing`.
+
+Los scripts de RAGAS se ejecutan con la imagen de pruebas (`api-test`), que incluye `ragas` y `evals/`; la imagen `runtime` del
+servicio no los trae, así que `docker compose exec estimador-cag …` no sirve para la evaluación. Necesitan `DATABASE_URL` y una
+`OPENAI_API_KEY` real, y deben apuntar a una base propia de un proyecto `verify-*`, nunca a la pila operativa. El procedimiento
+aislado completo está pendiente de validación.
+
 Con el stack raíz levantado y las claves en `estimador-cag/.env`:
 
 ```bash

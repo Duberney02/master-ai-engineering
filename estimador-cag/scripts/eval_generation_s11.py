@@ -38,6 +38,7 @@ from eval_ragas_s11 import (  # importa antes que `app`: pone la raíz del servi
     Collected,
     build_estimator,
     collect_samples,
+    incomplete_scores,
     load_golden,
     mean_scores,
 )
@@ -128,8 +129,18 @@ def run_gate(
     collected: Collected, scorer: Scorer, baseline: dict[str, float], *, tolerance: float = TOLERANCE
 ) -> int:
     """Puntúa las muestras, decide y devuelve el código de salida (0 = PASS, 1 = FAIL)."""
+    if not collected.complete:  # antes de puntuar: no se gasta en un juez sobre una muestra incompleta
+        failed = ", ".join(f"{item['id']} ({item['error_type']})" for item in collected.failures)
+        print(f"FAIL: recolección incompleta, fallaron {len(collected.failures)} consultas: {failed}.")
+        return 1
     rows = scorer(collected.samples, METRICS)
     current = mean_scores(rows)
+    problems = incomplete_scores(collected.samples, rows)
+    if problems:
+        print("FAIL: puntuación incompleta:")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
     print(f"Medias actuales: {format_scores(current)}")
     print(f"Línea base:      {format_scores(baseline)}")
     verdict = gate_verdict(current, baseline, collected.dangling_citations, tolerance)
@@ -144,6 +155,8 @@ def run_gate(
 
 def run_monitor(collected: Collected, scorer: Scorer) -> int:
     """Faithfulness y answer relevancy sin referencia; siempre 0 (no bloquea)."""
+    if collected.failures:
+        print(f"AVISO: {len(collected.failures)} consultas fallaron en el pipeline y no se puntúan.")
     rows = scorer(collected.samples, MONITOR_METRICS)
     means = format_scores(mean_scores(rows, MONITOR_METRICS))
     print(f"Monitor ({len(collected.samples)} consultas, sin referencia): {means}")
@@ -161,6 +174,13 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer: Scorer | 
     parser.add_argument("--seed", type=int, default=11, help="Semilla del muestreo del monitor.")
     parser.add_argument("--no-judge", action="store_true", help="El gate de alucinaciones sin juez (solo ancla).")
     args = parser.parse_args(argv)
+
+    if scorer is None:
+        from score_ragas_s11 import has_real_key
+
+        if not has_real_key():  # antes de recolectar: no se gasta en una recolección que no se podrá puntuar
+            print("ERROR: hace falta una OPENAI_API_KEY real (el juez de RAGAS es un LLM).", file=sys.stderr)
+            return 2
 
     if args.gate:
         try:

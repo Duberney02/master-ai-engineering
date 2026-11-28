@@ -18,6 +18,7 @@ La evidencia de las 38 tareas del cambio `homelab-route-clients-through-go` est�
 | `verify-e2e.sh` | Flujos, Python detenido y cancelación con barreras (`compose.e2e.yml`, `e2e.mjs`, `openai-fake.mjs`) |
 | `verify-integration.sh` | Cancelación REST, SSE y del Lab de Go a Python real (`compose.integration.yml`, `estimador-cag/tests/integration_fixture.py`) |
 | `verify-parity.sh` | Matriz de paridad (`parity.json`, `parity-check.mjs`) |
+| `verify-ragas-s11.sh` | Evaluación RAGAS de la Sesión 11 en un entorno aislado: ensayo offline (`MODE=rehearsal`, proveedor simulado) y ejecución real (`MODE=real`, con coste) |
 | `verify-nginx.sh` | Nginx sobre un upstream simulado (`compose.nginx.yml`, `nginx-check.mjs`, `nginx-fixture.mjs`) |
 
 Los scripts resuelven las rutas respecto a la raíz del repositorio y pueden invocarse desde cualquier directorio.
@@ -52,15 +53,36 @@ PROJECT=verify-local verification/verify-e2e.sh clean
 PROJECT=verify-local verification/verify-integration.sh run       # y `clean`
 PROJECT=verify-local verification/verify-parity.sh
 PROJECT=verify-local verification/verify-nginx.sh run             # y `clean`
+HEAVY_LOCK=<archivo> MODE=rehearsal PROJECT=verify-s11dry verification/verify-ragas-s11.sh prepare   # ver «Evaluación RAGAS»
 node --test verification/topology-check.test.mjs                  # autopruebas del comprobador de topología (Node nativo opcional)
 ```
+
+## Evaluación RAGAS (Sesión 11)
+
+`verify-ragas-s11.sh` es la excepción a «sin proveedores reales»: en `MODE=real` llama a OpenAI y **cuesta dinero**, así que solo se
+ejecuta con autorización explícita del propietario. `MODE=rehearsal` es offline (proveedor simulado en una red interna) y comprueba la
+infraestructura, no la calidad semántica: con embeddings simulados el retrieval no devuelve resultados.
+
+- Pasos: `prepare`, `ingest` (solo los 15 presupuestos de `budgets_sample.json`: 15 documentos, 52 chunks, 1536 dimensiones),
+  `collect-1` (una consulta), `score-1` (las cuatro métricas sobre esa muestra), `collect` (las seis), `baseline`, `gate`,
+  `selftest-timeout` y `clean`. Cada paso usa el mismo `RUN` para compartir evidencias (`RUN=<id>`; por defecto, la fecha).
+- Proyecto `verify-s11*`; base `estimator_s11eval` en la red interna `<proyecto>-int`. Solo los procesos que llaman a OpenAI se
+  conectan además a la red con egreso. La caché semántica está desactivada y se habilitan el gate de alucinaciones y la aumentación.
+- Modelos: `EVAL_LLM_MODEL` (por defecto `gpt-4o-mini`) y `EVAL_JUDGE_MODEL` (por defecto el mismo). Se fijan `RAGAS_DO_NOT_TRACK=true`,
+  `LLM_TIMEOUT` y `LLM_RETRIES`; RAGAS usa `RunConfig(max_workers=2, max_retries=2, timeout=120)` y `raise_exceptions=True`.
+- La clave real se guarda en `.verification/openai-real.env` (permisos 600, ignorado por Git), con una línea `OPENAI_API_KEY=...`.
+  Se inyecta con `--env-file`: no se imprime ni se pasa por argumentos. Sin ella, `prepare` se detiene.
+- `baseline` no sobrescribe una línea base existente y el ensayo escribe solo en una copia de `evals/`. `score-1` y `baseline`
+  rechazan una clave ficticia. Los límites de tiempo detienen el contenedor y comprueban que dejó de ejecutarse.
+- Evidencias en `.verification/evidence/<proyecto>/<RUN>/`. `clean` elimina solo los recursos con el prefijo del proyecto.
+- Todos los límites (`RunConfig`, `--limit`, tiempos) acotan la amplificación, no el gasto: no hay tope de gasto por ejecución.
 
 ## Reglas de seguridad
 
 - `PROJECT` debe ser `verify-<nombre>`: así los redes, volúmenes y contenedores son propios y nunca coinciden con la pila real
   ni con servicios del host. Cada ejecución paralela debe usar un `PROJECT` distinto.
 - `clean` solo hace `down -v` del proyecto indicado. No se ejecutan limpiezas globales de Docker.
-- Los arneses no usan proveedores de IA reales ni publican puertos salvo el `127.0.0.1:3001` de la propia pila.
+- Los arneses no usan proveedores de IA reales (salvo `verify-ragas-s11.sh` en `MODE=real`, con autorización) ni publican puertos salvo el `127.0.0.1:3001` de la propia pila.
 - `HEAVY_LOCK=<archivo>` serializa las construcciones y regresiones pesadas con `flock`; úsalo cuando varias sesiones comparten el host.
 - Las guardias consultan el contador de errores de EXT4 del disco del repositorio (si existe) y detienen la ejecución si aumenta.
 

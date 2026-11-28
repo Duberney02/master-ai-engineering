@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Evaluación RAGAS aislada de la Sesión 11 (cambio `session-11-calidad-generacion-rag`).
+#
+#   MODE=rehearsal PROJECT=verify-s11dry HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # ensayo OFFLINE: proveedor simulado
+#   MODE=real      PROJECT=verify-s11eval HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # evaluación REAL: cuesta dinero
+#
+# Pasos: prepare | ingest | collect-1 | score-1 | collect | baseline | gate | selftest-timeout | clean
+# Reglas: proyecto Docker `verify-s11*` propio; base de datos propia en una red INTERNA; solo los contenedores que llaman a
+# OpenAI se conectan además a la red con egreso; HEAVY_LOCK en las operaciones pesadas; guardia de EXT4; evidencias por
+# ejecución (RUN) sin sobrescribir; limpieza solo de recursos con el prefijo del proyecto. La clave real vive en
+# `.verification/openai-real.env` (permisos 600, ignorado por Git) y nunca se imprime ni se pasa por argumentos.
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"   # ROOT, PROJECT, EVIDENCE, heavy, guard, log
+
+MODE="${MODE:?MODE debe ser rehearsal o real}"
+[[ "$MODE" == rehearsal || "$MODE" == real ]] || { echo "MODE inválido: $MODE" >&2; exit 2; }
+STEP="${1:?indica el paso}"
+RUN="${RUN:-$(date +%Y%m%dT%H%M%S)}"
+RUNDIR="$EVIDENCE/$RUN"
+IMAGE="${VERIFY_API_IMAGE:-estimador-cag:test}"
+NODE_IMAGE="${VERIFY_NODE_IMAGE:-estimator-web-react:test}"
+COMPOSE=(docker compose -p "$PROJECT" -f docker-compose.verify.yml)
+DB_CONTAINER="${PROJECT}-api-db-1"
+DB_NAME="estimator_s11eval"
+DB_URL="postgresql+asyncpg://estimator:estimator-dev@api-db:5432/${DB_NAME}"
+NET_INT="${PROJECT}-int"                      # interna: base de datos y API
+if [[ "$MODE" == real ]]; then NET_EGRESS="${PROJECT}_default"; else NET_EGRESS="${PROJECT}-egress-sim"; fi
+API="${PROJECT}-api"
+FAKE="${PROJECT}-fake"
+CACHE_FILE="$ROOT/.verification/cache/cl100k_base.tiktoken"
+REAL_ENV="$ROOT/.verification/openai-real.env"
+TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-1800}"
+
+# Configuración efectiva de la evaluación (nombres reales de `Settings`). Los modelos se pueden sustituir al ejecutar.
+EVAL_LLM_MODEL="${EVAL_LLM_MODEL:-gpt-4o-mini}"
+EVAL_JUDGE_MODEL="${EVAL_JUDGE_MODEL:-$EVAL_LLM_MODEL}"
+CFG=(
+  -e LLM_PROVIDER=openai -e "LLM_MODEL=$EVAL_LLM_MODEL" -e "HALLUCINATION_JUDGE_MODEL=$EVAL_JUDGE_MODEL"
+  -e EMBEDDING_MODEL=text-embedding-3-small -e MODERATION_ENABLED=false
+  -e HALLUCINATION_GATE_ENABLED=true -e AUGMENTATION_ENABLED=true -e AUGMENTATION_COMPRESS=true -e AUGMENTATION_REORDER=true
+  -e "RAGAS_JUDGE_MODEL=$EVAL_JUDGE_MODEL" -e RAGAS_EMBEDDING_MODEL=text-embedding-3-small -e RAGAS_DO_NOT_TRACK=true
+  -e LLM_TIMEOUT="${EVAL_LLM_TIMEOUT:-120}" -e LLM_RETRIES="${EVAL_LLM_RETRIES:-1}"
+  -e PYTHONDONTWRITEBYTECODE=1 -e TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
+)
+COMMON=(
+  -v "$ROOT/estimador-cag:/app:ro" -w /app
+  -v "$CACHE_FILE:/opt/tiktoken-cache/9b5ad71b2ce5302211f9c61530b329a4922fc6a4:ro"
+  -e "DATABASE_URL=$DB_URL"
+  -e "EVAL_CODE_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)"
+  -e "EVAL_CODE_DIRTY=$([[ -n "$(git -C "$ROOT" status --porcelain)" ]] && echo si || echo no)"
+)
+if [[ "$MODE" == real ]]; then
+  AUTH=(--env-file "$REAL_ENV")                                   # la clave real nunca se imprime ni va por argumentos
+else
+  AUTH=(-e OPENAI_API_KEY=sk-test-dummy -e "OPENAI_BASE_URL=http://${FAKE}:8080/v1")
+fi
+
+mkdir -p "$RUNDIR"
+LOG="$RUNDIR/${STEP}.log"
+exec > >(tee -a "$LOG") 2>&1
+
+require_project() { [[ "$PROJECT" =~ ^verify-s11[a-z0-9-]*$ ]] || { echo "PROJECT debe ser verify-s11*: $PROJECT" >&2; exit 2; }; }
+require_project
+log "paso=$STEP modo=$MODE proyecto=$PROJECT run=$RUN"
+guard
+
+# `docker create` + `network connect` + `docker start -a` con límite de tiempo REAL: `timeout` solo mataría el cliente, así
+# que un vigilante detiene el contenedor y se comprueba que dejó de ejecutarse. Devuelve el código de salida del contenedor.
+run_limited() {  # run_limited <segundos> <nombre> <redes-extra|-> <args de docker create…>
+  local seconds="$1" name="$2" extra="$3"; shift 3
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker create --name "$name" "$@" >/dev/null
+  [[ "$extra" == "-" ]] || for net in $extra; do docker network connect "$net" "$name"; done
+  docker start -a "$name" &
+  local pid=$!
+  # El vigilante no hereda stdout/stderr (si no, un `sleep` huérfano mantendría abierta la tubería de quien nos lea).
+  ( sleep "$seconds"; docker stop -t 10 "$name" ) >/dev/null 2>&1 &
+  local watchdog=$!
+  local rc=0; wait "$pid" || rc=$?
+  pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true; wait "$watchdog" 2>/dev/null || true
+  local running; running="$(docker inspect -f '{{.State.Running}}' "$name")"
+  [[ "$running" == false ]] || { echo "ERROR: el contenedor $name sigue en ejecución" >&2; return 99; }
+  rc="$(docker inspect -f '{{.State.ExitCode}}' "$name")"
+  docker rm "$name" >/dev/null
+  echo "[contenedor $name terminado, código de salida $rc]"
+  return "$rc"
+}
+
+psql_db() { docker exec -i "$DB_CONTAINER" psql -U estimator -d "$DB_NAME" -At "$@"; }
+
+step_prepare() {
+  [[ -s "$CACHE_FILE" ]] || { echo "falta $CACHE_FILE (ejecuta verification/prepare.sh --build)"; exit 2; }
+  [[ "$MODE" == rehearsal || -r "$REAL_ENV" ]] || { echo "falta $REAL_ENV"; exit 2; }
+  [[ "$MODE" == rehearsal || "$(stat -c %a "$REAL_ENV")" == 600 ]] || { echo "$REAL_ENV debe tener permisos 600"; exit 2; }
+  heavy "${COMPOSE[@]}" up -d --wait api-db; guard
+  local exists
+  exists="$(docker exec "$DB_CONTAINER" psql -U estimator -d estimator_test -Atc "select count(*) from pg_database where datname='$DB_NAME'")"
+  [[ "$exists" == 1 ]] || docker exec "$DB_CONTAINER" psql -U estimator -d estimator_test -qc "CREATE DATABASE $DB_NAME"
+  docker network inspect "$NET_INT" >/dev/null 2>&1 || docker network create --internal "$NET_INT" >/dev/null
+  docker network connect --alias api-db "$NET_INT" "$DB_CONTAINER" 2>/dev/null || true
+  if [[ "$MODE" == rehearsal ]]; then
+    docker network inspect "$NET_EGRESS" >/dev/null 2>&1 || docker network create --internal "$NET_EGRESS" >/dev/null
+    docker rm -f "$FAKE" >/dev/null 2>&1 || true
+    docker run -d --name "$FAKE" --network "$NET_EGRESS" -v "$ROOT/verification:/tools:ro" -w /tools "$NODE_IMAGE" node openai-fake.mjs >/dev/null
+  fi
+  log "migraciones de la base $DB_NAME"
+  heavy docker run --rm --network "$NET_INT" "${COMMON[@]}" -e LLM_PROVIDER=openai -e OPENAI_API_KEY=sk-test-dummy \
+    --entrypoint python "$IMAGE" -c "from app.foundation.persistence.migrate import upgrade_to_head; print('upgrade_to_head ->', upgrade_to_head())" 2>&1 | tail -1
+  guard
+  log "API aislada (BD en la red interna; egreso solo para los embeddings de la ingesta)"
+  docker rm -f "$API" >/dev/null 2>&1 || true
+  docker create --name "$API" --network "$NET_INT" "${COMMON[@]}" "${CFG[@]}" "${AUTH[@]}" \
+    --entrypoint uvicorn "$IMAGE" app.main:app --host 0.0.0.0 --port 8000 >/dev/null
+  docker network connect "$NET_EGRESS" "$API"
+  docker start "$API" >/dev/null
+  local ready=0
+  for _ in $(seq 1 30); do
+    if docker exec "$API" python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)" 2>/dev/null; then ready=1; break; fi
+    sleep 2
+  done
+  [[ "$ready" == 1 ]] || { echo "ERROR: la API no respondió en 60 s"; exit 1; }
+  echo "API lista"
+  step_verify_config
+}
+
+step_verify_config() {
+  log "verificación de la configuración efectiva"
+  docker exec "$API" python -c "
+import os
+from app.config import get_settings
+s = get_settings()
+host = str(s.database_url).split('@')[1]
+print('DATABASE_URL efectiva (host/base):', host)
+assert host == 'api-db:5432/$DB_NAME', host
+print('redis_url:', s.redis_url, '| llm:', s.llm_provider, s.llm_model, '| embedding:', s.embedding_model, s.embedding_dimensions)
+print('gate:', s.hallucination_gate_enabled, '| aumentación:', s.augmentation_enabled, '| juez:', s.hallucination_judge_model)
+print('OPENAI_BASE_URL definida:', bool(os.environ.get('OPENAI_BASE_URL')))
+assert s.redis_url is None, 'la caché semántica debe estar desactivada'
+assert s.hallucination_gate_enabled and s.augmentation_enabled
+"
+  if [[ "$MODE" == real ]]; then
+    docker exec "$API" sh -c 'test -z "$OPENAI_BASE_URL"' && echo "sin OPENAI_BASE_URL: el proveedor no está simulado"
+    [[ -z "$(docker ps -q --filter name=fake)" ]] && echo "no hay ningún proveedor simulado en ejecución"
+  else
+    docker exec "$API" sh -c 'test -n "$OPENAI_BASE_URL"' && echo "ENSAYO: el proveedor es el simulado (sin egreso)"
+    docker exec "$API" python -c "
+import socket
+try: socket.create_connection(('api.openai.com', 443), timeout=3); raise SystemExit('EGRESO POSIBLE')
+except OSError as e: print('sin egreso a api.openai.com:', type(e).__name__)"
+  fi
+  echo "bases presentes:"; docker exec "$DB_CONTAINER" psql -U estimator -d estimator_test -At -c "select datname from pg_database where datname like 'estimator%' order by 1"
+}
+
+run_script() {  # run_script <segundos> <nombre> <mount-evals|sandbox|no> <redes-extra> <script y argumentos…>
+  local seconds="$1" name="$2" evals="$3" nets="$4"; shift 4
+  local mounts=(-v "$RUNDIR:/evidence")
+  case "$evals" in
+    rw) mounts+=(-v "$ROOT/estimador-cag/evals:/app/evals") ;;
+    sandbox) rm -rf "$RUNDIR/evals-sandbox"; cp -r "$ROOT/estimador-cag/evals" "$RUNDIR/evals-sandbox"
+             mounts+=(-v "$RUNDIR/evals-sandbox:/app/evals") ;;
+  esac
+  run_limited "$seconds" "$name" "$nets" --network "$NET_INT" "${COMMON[@]}" "${CFG[@]}" "${AUTH[@]}" "${mounts[@]}" \
+    --entrypoint python "$IMAGE" "$@"
+}
+
+step_ingest() {
+  log "ingesta de los 15 presupuestos (solo budgets_sample.json; sin corpus de tareas ni de contradicciones)"
+  run_limited 600 "${PROJECT}-ingest" - --network "$NET_INT" "${COMMON[@]}" -e LLM_PROVIDER=openai -e OPENAI_API_KEY=sk-test-dummy \
+    --entrypoint python "$IMAGE" scripts/ingest_corpus.py --api "http://${API}:8000"
+  log "integridad del corpus"
+  psql_db -c "select count(*) as chunks, count(distinct document_id) as documentos, min(vector_dims(embedding)) as dim_min, max(vector_dims(embedding)) as dim_max from chunks" | tee "$RUNDIR/corpus.txt"
+  [[ "$(cat "$RUNDIR/corpus.txt")" == "52|15|1536|1536" ]] || { echo "ERROR: se esperaba 52|15|1536|1536"; exit 1; }
+  [[ "$(psql_db -c "select count(*) from documents where document_type<>'historical_budget'")" == 0 ]] || { echo "ERROR: documentos ajenos al corpus"; exit 1; }
+  echo "corpus íntegro"
+}
+
+step_collect_1() { run_script "$TIMEOUT_SECONDS" "${PROJECT}-collect1" sandbox "$NET_EGRESS" scripts/eval_ragas_s11.py --collect-only --limit 1 --samples-out /evidence/samples-1.json; }
+step_collect() { run_script "$TIMEOUT_SECONDS" "${PROJECT}-collect" sandbox "$NET_EGRESS" scripts/eval_ragas_s11.py --collect-only --samples-out /evidence/samples.json; }
+
+step_score_1() {  # puntúa la muestra única de collect-1 con las cuatro métricas (el puntuador espera una LISTA de muestras)
+  local samples="$RUNDIR/samples-1.json"
+  [[ -s "$samples" ]] || { echo "falta $samples: ejecuta collect-1 con el mismo RUN"; exit 2; }
+  python3 -c "
+import json, sys
+data = json.load(open(sys.argv[1], encoding='utf-8'))
+samples = data['samples'] if isinstance(data, dict) else data
+assert len(samples) == 1, f'se esperaba una muestra, hay {len(samples)}'
+json.dump(samples, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+" "$samples" "$RUNDIR/samples-1.list.json"
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-score1" no "$NET_EGRESS" scripts/score_ragas_s11.py /evidence/samples-1.list.json --out /evidence/scores-1.json
+}
+
+step_baseline() {
+  if [[ "$MODE" == real ]]; then
+    [[ ! -e "$ROOT/estimador-cag/evals/ragas_baseline_s11.json" ]] || { echo "ERROR: ya existe la línea base; no se sobrescribe"; exit 2; }
+    run_script "$TIMEOUT_SECONDS" "${PROJECT}-baseline" rw "$NET_EGRESS" scripts/eval_ragas_s11.py --write-baseline --samples-out /evidence/samples-baseline.json
+  else  # el ensayo escribe SOLO en un duplicado de evals/: nunca en el repositorio
+    run_script "$TIMEOUT_SECONDS" "${PROJECT}-baseline" sandbox "$NET_EGRESS" scripts/eval_ragas_s11.py --write-baseline --samples-out /evidence/samples-baseline.json
+  fi
+}
+
+step_gate() {
+  local baseline_mount=sandbox; [[ "$MODE" == real ]] && baseline_mount=no
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-gate" "$baseline_mount" "$NET_EGRESS" scripts/eval_generation_s11.py --gate
+}
+
+step_selftest_timeout() {
+  log "autoprueba del vigilante de tiempo: un contenedor de 300 s con límite de 5 s debe detenerse"
+  local rc=0
+  run_limited 5 "${PROJECT}-sleeper" - --network "$NET_INT" --entrypoint sleep "$IMAGE" 300 || rc=$?
+  [[ "$rc" != 0 ]] && echo "OK: el contenedor se detuvo (código $rc) y ya no está en ejecución" || { echo "ERROR: no se detuvo"; exit 1; }
+}
+
+step_clean() {
+  log "limpieza selectiva (solo recursos con el prefijo $PROJECT)"
+  for name in "$API" "$FAKE" "${PROJECT}-ingest" "${PROJECT}-collect1" "${PROJECT}-score1" "${PROJECT}-collect" "${PROJECT}-baseline" "${PROJECT}-gate" "${PROJECT}-sleeper"; do
+    docker rm -f "$name" >/dev/null 2>&1 && echo "contenedor $name eliminado" || true
+  done
+  docker network disconnect "$NET_INT" "$DB_CONTAINER" >/dev/null 2>&1 || true
+  for net in "$NET_INT" "${PROJECT}-egress-sim"; do docker network rm "$net" >/dev/null 2>&1 && echo "red $net eliminada" || true; done
+  "${COMPOSE[@]}" down 2>&1 | tail -3
+  docker ps -a --format '{{.Names}}' | grep "^${PROJECT}" || echo "sin contenedores ${PROJECT}"
+  docker network ls --format '{{.Name}}' | grep "^${PROJECT}" || echo "sin redes ${PROJECT}"
+}
+
+case "$STEP" in
+  prepare) step_prepare ;;
+  ingest) step_ingest ;;
+  collect-1) step_collect_1 ;;
+  score-1) step_score_1 ;;
+  collect) step_collect ;;
+  baseline) step_baseline ;;
+  gate) step_gate ;;
+  selftest-timeout) step_selftest_timeout ;;
+  clean) step_clean ;;
+  *) echo "paso desconocido: $STEP" >&2; exit 2 ;;
+esac
+guard

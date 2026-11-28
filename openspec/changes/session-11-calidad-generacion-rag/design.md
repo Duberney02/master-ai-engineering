@@ -4,7 +4,7 @@
 
 Parte del estado que dejan las Sesiones 09 y 10 portadas (estimación fundamentada, multi-índice, horas por tarea). En
 `estimator/` la Sesión 11 vive en `generation/rag/quality/`, `validation.py`, `index_service.py`,
-`api/routers/corpus_index.py`, la migración `0005_session11_hnsw_multi_index` y los scripts `*_s11.py`. Se porta su
+`api/routers/corpus_index.py` (en `estimador-cag`: `generation/rag/corpus_expansion.py` y `api/corpus_index.py`), la migración `0005_session11_hnsw_multi_index` (en `estimador-cag`, `0006_hnsw_multi_index`, que revisa `0005_multi_index_chunks`) y los scripts `*_s11.py`. Se porta su
 comportamiento con las convenciones de `estimador-cag`.
 
 ## Goals / Non-Goals
@@ -35,6 +35,22 @@ comportamiento con las convenciones de `estimador-cag`.
    propio. Las pruebas cubren solo la lógica del *gate* (umbrales, código de salida) con métricas falsas.
 6. **Contrato aditivo de la estimación.** `sources` por línea pasa a objetos de cita; como las Sesiones 09–10 aún no
    tienen consumidores externos de ese campo, se documenta en el README y en el changelog del cambio.
+7. **Evaluación sobre el pipeline canónico.** La recolección RAGAS no reconstruye el recorrido por etapas: llama a
+   `GroundedEstimator.estimate_with_evidence`, que es el mismo `_run` de `estimate_from_transcript` y devuelve una
+   `EstimationRun` inmutable (estimación final, chunks recuperados, chunks usados, informe del gate, indicadores de
+   reintento). Alternativas descartadas: (a) *monkey patching* de `assemble` desde el script, frágil y con estado
+   compartido entre consultas concurrentes; (b) un *callback* o recolector global, que añade estado mutable y un
+   contrato de observabilidad que nadie más necesita; (c) reutilizar los endpoints `stages/*`, que no repiten los
+   reintentos y obligarían a duplicar la orquestación. Coste: `_run` y `_apply_gate` devuelven más información; los
+   contratos públicos (`Estimate`, FastAPI, Go, React) no cambian. `--no-judge` se pasa al gate como `use_judge=False`.
+8. **Evidencia y límites de la evaluación.** Un fallo del pipeline no produce muestra y aborta con código distinto de
+   cero; una métrica sin valor impide la línea base y hace fallar el gate; ninguna salida existente se sobrescribe sin
+   `--overwrite-existing`. La línea base añade un `manifest` sin secretos (modelos, toggles, hashes, límites). RAGAS
+   0.3.1 se configura con `RunConfig(max_workers=2, max_retries=2, timeout=120)` y `raise_exceptions=True`
+   (`max_retries` son intentos totales) y el SDK del evaluador sin reintentos propios: acotan la amplificación, no el gasto.
+9. **Modelo.** `gpt-4o-mini` se retira el 14 de enero de 2027. El cambio a `gpt-6-luna` queda condicionado a una
+   verificación real de compatibilidad (temperatura fija 0,3 en el wrapper, tokens de razonamiento dentro de
+   `max_completion_tokens`); no se cambian los modelos predeterminados.
 
 ## Risks / Trade-offs
 

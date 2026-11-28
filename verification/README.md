@@ -70,8 +70,10 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
   conectan además a la red con egreso. La caché semántica está desactivada y se habilitan el gate de alucinaciones y la aumentación.
 - Modelos: `EVAL_LLM_MODEL` (por defecto `gpt-4o-mini`) y `EVAL_JUDGE_MODEL` (por defecto el mismo). Se fijan `RAGAS_DO_NOT_TRACK=true`,
   `LLM_TIMEOUT` y `LLM_RETRIES`; RAGAS usa `RunConfig(max_workers=2, max_retries=2, timeout=120)` y `raise_exceptions=True`.
-- La clave real se guarda en `.verification/openai-real.env` (permisos 600, ignorado por Git), con una línea `OPENAI_API_KEY=...`.
-  Se inyecta con `--env-file`: no se imprime ni se pasa por argumentos. Sin ella, `prepare` se detiene.
+- La credencial real sale de `estimador-cag/.env` (ignorado por Git, no versionado): el arnés lee **solo** la línea `OPENAI_API_KEY`,
+  la valida (no vacía, no ficticia) y la entrega con `docker create -e OPENAI_API_KEY`, sin imprimirla, sin copiarla a otro archivo y
+  sin pasarla por argumentos. Dentro de los contenedores ese `.env` se enmascara con `/dev/null`, de modo que `Settings` no importa
+  nada más (ni `DATABASE_URL`, ni `REDIS_URL`, ni precios ni caché semántica). Sin la clave, `prepare` se detiene.
 - `baseline` no sobrescribe una línea base existente y el ensayo escribe solo en una copia de `evals/`. `score-1` y `baseline`
   rechazan una clave ficticia. Los límites de tiempo detienen el contenedor y comprueban que dejó de ejecutarse.
 - Evidencias en `.verification/evidence/<proyecto>/<RUN>/`. `clean` elimina solo los recursos con el prefijo del proyecto.

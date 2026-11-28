@@ -8,7 +8,9 @@
 # Reglas: proyecto Docker `verify-s11*` propio; base de datos propia en una red INTERNA; solo los contenedores que llaman a
 # OpenAI se conectan además a la red con egreso; HEAVY_LOCK en las operaciones pesadas; guardia de EXT4; evidencias por
 # ejecución (RUN) sin sobrescribir; limpieza solo de recursos con el prefijo del proyecto. La clave real vive en
-# `.verification/openai-real.env` (permisos 600, ignorado por Git) y nunca se imprime ni se pasa por argumentos.
+# `estimador-cag/.env` (ignorado por Git): solo se lee la línea `OPENAI_API_KEY`, que no se imprime, no se copia a ningún
+# archivo ni va por argumentos (`docker create -e OPENAI_API_KEY` la toma del entorno del propio comando). El resto del `.env`
+# NO se importa: dentro de los contenedores se enmascara con `/dev/null` y toda la configuración de la evaluación es explícita.
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"   # ROOT, PROJECT, EVIDENCE, heavy, guard, log
@@ -29,7 +31,8 @@ if [[ "$MODE" == real ]]; then NET_EGRESS="${PROJECT}_default"; else NET_EGRESS=
 API="${PROJECT}-api"
 FAKE="${PROJECT}-fake"
 CACHE_FILE="$ROOT/.verification/cache/cl100k_base.tiktoken"
-REAL_ENV="$ROOT/.verification/openai-real.env"
+KEY_FILE="$ROOT/estimador-cag/.env"            # fuente de la credencial (solo OPENAI_API_KEY)
+OPENAI_KEY=""                                  # variable de shell NO exportada: solo se pasa al `docker create` que la necesita
 TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-1800}"
 
 # Configuración efectiva de la evaluación (nombres reales de `Settings`). Los modelos se pueden sustituir al ejecutar.
@@ -46,12 +49,13 @@ CFG=(
 COMMON=(
   -v "$ROOT/estimador-cag:/app:ro" -w /app
   -v "$CACHE_FILE:/opt/tiktoken-cache/9b5ad71b2ce5302211f9c61530b329a4922fc6a4:ro"
+  -v /dev/null:/app/.env:ro                    # Settings lee .env del directorio de trabajo: se enmascara (la clave va aparte)
   -e "DATABASE_URL=$DB_URL"
   -e "EVAL_CODE_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD)"
   -e "EVAL_CODE_DIRTY=$([[ -n "$(git -C "$ROOT" status --porcelain)" ]] && echo si || echo no)"
 )
 if [[ "$MODE" == real ]]; then
-  AUTH=(--env-file "$REAL_ENV")                                   # la clave real nunca se imprime ni va por argumentos
+  AUTH=(-e OPENAI_API_KEY)                                        # sin valor: Docker la toma del entorno del comando
 else
   AUTH=(-e OPENAI_API_KEY=sk-test-dummy -e "OPENAI_BASE_URL=http://${FAKE}:8080/v1")
 fi
@@ -70,7 +74,7 @@ guard
 run_limited() {  # run_limited <segundos> <nombre> <redes-extra|-> <args de docker create…>
   local seconds="$1" name="$2" extra="$3"; shift 3
   docker rm -f "$name" >/dev/null 2>&1 || true
-  docker create --name "$name" "$@" >/dev/null
+  OPENAI_API_KEY="$OPENAI_KEY" docker create --name "$name" "$@" >/dev/null
   [[ "$extra" == "-" ]] || for net in $extra; do docker network connect "$net" "$name"; done
   docker start -a "$name" &
   local pid=$!
@@ -87,12 +91,22 @@ run_limited() {  # run_limited <segundos> <nombre> <redes-extra|-> <args de dock
   return "$rc"
 }
 
+# Lee SOLO `OPENAI_API_KEY` de estimador-cag/.env (sin imprimirla) y exige que el archivo esté ignorado por Git y no versionado.
+load_key() {
+  [[ -r "$KEY_FILE" ]] || { echo "falta $KEY_FILE (debe contener OPENAI_API_KEY)" >&2; exit 2; }
+  git -C "$ROOT" check-ignore -q "$KEY_FILE" || { echo "$KEY_FILE no está ignorado por Git" >&2; exit 2; }
+  [[ -z "$(git -C "$ROOT" ls-files -- "$KEY_FILE")" ]] || { echo "$KEY_FILE está versionado" >&2; exit 2; }
+  OPENAI_KEY="$(sed -n 's/^OPENAI_API_KEY=//p' "$KEY_FILE" | tail -1 | sed -e 's/^["'\'']//' -e 's/["'\'']$//')"
+  [[ -n "$OPENAI_KEY" && "$OPENAI_KEY" != sk-test* ]] || { echo "OPENAI_API_KEY ausente, vacía o ficticia en $KEY_FILE" >&2; exit 2; }
+  echo "credencial OPENAI_API_KEY disponible (no se imprime)"
+}
+case "$STEP" in clean|selftest-timeout) ;; *) [[ "$MODE" != real ]] || load_key >/dev/null ;; esac   # falla pronto (mensajes a stderr)
+
 psql_db() { docker exec -i "$DB_CONTAINER" psql -U estimator -d "$DB_NAME" -At "$@"; }
 
 step_prepare() {
   [[ -s "$CACHE_FILE" ]] || { echo "falta $CACHE_FILE (ejecuta verification/prepare.sh --build)"; exit 2; }
-  [[ "$MODE" == rehearsal || -r "$REAL_ENV" ]] || { echo "falta $REAL_ENV"; exit 2; }
-  [[ "$MODE" == rehearsal || "$(stat -c %a "$REAL_ENV")" == 600 ]] || { echo "$REAL_ENV debe tener permisos 600"; exit 2; }
+  [[ "$MODE" == rehearsal ]] || load_key
   heavy "${COMPOSE[@]}" up -d --wait api-db; guard
   local exists
   exists="$(docker exec "$DB_CONTAINER" psql -U estimator -d estimator_test -Atc "select count(*) from pg_database where datname='$DB_NAME'")"
@@ -110,7 +124,7 @@ step_prepare() {
   guard
   log "API aislada (BD en la red interna; egreso solo para los embeddings de la ingesta)"
   docker rm -f "$API" >/dev/null 2>&1 || true
-  docker create --name "$API" --network "$NET_INT" "${COMMON[@]}" "${CFG[@]}" "${AUTH[@]}" \
+  OPENAI_API_KEY="$OPENAI_KEY" docker create --name "$API" --network "$NET_INT" "${COMMON[@]}" "${CFG[@]}" "${AUTH[@]}" \
     --entrypoint uvicorn "$IMAGE" app.main:app --host 0.0.0.0 --port 8000 >/dev/null
   docker network connect "$NET_EGRESS" "$API"
   docker start "$API" >/dev/null

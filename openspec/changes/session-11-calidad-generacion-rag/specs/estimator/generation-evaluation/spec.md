@@ -87,6 +87,17 @@ presentarse como un límite de gasto.
 - **WHEN** se puntúa una muestra
 - **THEN** `evaluate` recibe `max_workers=2`, `max_retries=2`, `timeout=120` y `raise_exceptions=true`.
 
+### Requirement: Selección reproducible de consultas
+El evaluador SHALL poder ejecutar solo las consultas indicadas por identificador (`--ids G1,G3`), SHALL rechazar identificadores duplicados, inexistentes o una selección vacía antes de gastar, SHALL ser excluyente con `--limit`, SHALL NOT combinarse con `--write-baseline` y SHALL registrar la selección en `manifest.golden.selected_ids` junto con el hash del golden set original completo. Sin selección, el comportamiento SHALL ser el de la evaluación completa. El procedimiento de verificación versionado SHALL ofrecer los pasos `collect-ids` y `score-ids`.
+
+#### Scenario: Selección válida
+- **WHEN** se ejecuta con `--ids G1,G3`
+- **THEN** solo se recolectan G1 y G3, el manifiesto registra `selected_ids=["G1","G3"]` y el hash del golden set no cambia.
+
+#### Scenario: Selección inválida
+- **WHEN** el identificador no existe, está repetido, o se combina con `--write-baseline` o `--limit`
+- **THEN** la ejecución termina con código 2 antes de llamar al pipeline.
+
 ### Requirement: Compatibilidad de parámetros del modelo
 Las solicitudes a OpenAI del estimador SHALL poder omitir `temperature` mediante `LLM_SEND_TEMPERATURE=false` y SHALL poder
 enviar `reasoning_effort` mediante `LLM_REASONING_EFFORT`, ambos como configuración explícita (sin detección por nombre de

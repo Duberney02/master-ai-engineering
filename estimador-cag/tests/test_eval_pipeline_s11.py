@@ -663,3 +663,76 @@ def test_the_manifest_defaults_declare_the_historical_temperature_and_no_reasoni
     assert manifest["llm"]["temperature"] == 0.3 and manifest["llm"]["temperature_sent"] is True
     assert "sin definir" in manifest["llm"]["reasoning_effort"]
     assert manifest["ragas"]["judge"]["temperature_sent"] is True
+
+
+def test_the_sample_contexts_hold_the_corrected_compression_of_real_chunks():
+    import json as _json
+    from pathlib import Path as _Path
+
+    from app.generation.rag.chunking.structural import render_component_text
+    from app.generation.rag.quality.augmentation import augment_chunks
+    from app.generation.rag.schemas import Budget
+
+    root = _Path(__file__).resolve().parent.parent
+    budget = Budget.model_validate(
+        next(b for b in _json.loads((root / "data" / "budgets_sample.json").read_text(encoding="utf-8")) if b["budget_id"] == "BUD-2024-001")
+    )
+    chunks = [make_chunk(i, content=render_component_text(budget, c)) for i, c in enumerate(budget.components, 1)]
+    estimator = build_estimator(
+        ScriptedGenerator(BRIEF, estimate_payload(source_ids=(3,))), FakeRetriever(chunks), augmentation_enabled=True,
+        hallucination_gate_enabled=False,
+    )
+
+    sample, check = asyncio.run(collect.collect_one(estimator, collect.load_golden()[0], use_judge=False, with_reference=True))
+
+    expected = [c.content for c in augment_chunks(chunks, compress=True, reorder=True)]
+    assert sample["retrieved_contexts"] == expected and check["context_chunk_ids"] == [1, 3, 4, 2]
+    joined = "\n".join(sample["retrieved_contexts"])
+    assert "Component: Transaction ledger service" in joined and "Component: Push and email notifications" in joined
+    assert "Tech stack:" not in joined
+
+
+def test_select_entries_validates_the_ids_and_keeps_the_requested_order():
+    golden = collect.load_golden()
+
+    assert [e["id"] for e in collect.select_entries(golden, ["G3", "G1"])] == ["G3", "G1"]
+    assert collect.select_entries(golden, None) == golden
+    for bad, expected in ((["G1", "G1"], "duplicados: G1"), (["G1", "G99"], "inexistentes: G99"), ([], "vacía")):
+        with pytest.raises(ValueError, match=expected):
+            collect.select_entries(golden, bad)
+
+
+def test_ids_runs_only_the_selected_queries_and_records_the_selection(tmp_path):
+    estimator = build_estimator(ScriptedGenerator(BRIEF, estimate_payload(), BRIEF, estimate_payload()), FakeRetriever())
+    out = tmp_path / "s.json"
+
+    code = collect.main(
+        ["--collect-only", "--no-judge", "--ids", "G1,G3", "--samples-out", str(out)], estimator=estimator, scorer=CountingScorer()
+    )
+
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0 and [s["id"] for s in saved["samples"]] == ["G1", "G3"]
+    assert saved["manifest"]["golden"]["selected_ids"] == ["G1", "G3"] and saved["manifest"]["golden"]["queries"] == 2
+    assert saved["manifest"]["golden"]["sha256"] == collect.sha256_file(collect.GOLDEN_PATH)  # el archivo original completo
+
+
+def test_without_ids_the_whole_golden_set_runs_and_the_selection_is_none(tmp_path):
+    estimator = build_estimator(ScriptedGenerator(*([BRIEF, estimate_payload()] * 6)), FakeRetriever())
+    out = tmp_path / "s.json"
+
+    collect.main(["--collect-only", "--no-judge", "--samples-out", str(out)], estimator=estimator, scorer=CountingScorer())
+
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["manifest"]["golden"]["selected_ids"] is None and len(saved["samples"]) == 6
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--ids", "G1,G1"], ["--ids", "G99"], ["--ids", "G1", "--limit", "2"], ["--ids", "G1", "--write-baseline"]],
+)
+def test_an_invalid_selection_is_rejected_before_spending_anything(tmp_path, args):
+    estimator = build_estimator(ScriptedGenerator(), FakeRetriever())  # cualquier llamada al LLM lanzaría AssertionError
+
+    code = collect.main(["--collect-only", *args, "--samples-out", str(tmp_path / "s.json")], estimator=estimator, scorer=CountingScorer())
+
+    assert code == 2 and not (tmp_path / "s.json").exists()

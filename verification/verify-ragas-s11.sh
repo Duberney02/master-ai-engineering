@@ -5,7 +5,8 @@
 #   MODE=real      PROJECT=verify-s11eval HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # evaluación REAL: cuesta dinero
 #
 # Para gpt-6-luna: EVAL_LLM_MODEL=gpt-6-luna EVAL_SEND_TEMPERATURE=false EVAL_REASONING_EFFORT=none (ver README).
-# Pasos: prepare | ingest | collect-1 | score-1 | collect | baseline | gate | selftest-timeout | clean
+# Pasos: prepare | ingest | collect-1 | score-1 | collect-ids | score-ids | collect | baseline | gate | selftest-timeout | clean
+# Comparación reproducible de consultas concretas: EVAL_IDS=G1,G3 … collect-ids && … score-ids (misma RUN).
 # Reglas: proyecto Docker `verify-s11*` propio; base de datos propia en una red INTERNA; solo los contenedores que llaman a
 # OpenAI se conectan además a la red con egreso; HEAVY_LOCK en las operaciones pesadas; guardia de EXT4; evidencias por
 # ejecución (RUN) sin sobrescribir; limpieza solo de recursos con el prefijo del proyecto. La clave real vive en
@@ -200,6 +201,21 @@ step_ingest() {
 step_collect_1() { run_script "$TIMEOUT_SECONDS" "${PROJECT}-collect1" sandbox "$NET_EGRESS" scripts/eval_ragas_s11.py --collect-only --limit 1 --samples-out /evidence/samples-1.json; }
 step_collect() { run_script "$TIMEOUT_SECONDS" "${PROJECT}-collect" sandbox "$NET_EGRESS" scripts/eval_ragas_s11.py --collect-only --samples-out /evidence/samples.json; }
 
+step_collect_ids() {  # recolecta solo las consultas de EVAL_IDS (p. ej. G1,G3), sin tocar el golden set
+  [[ -n "${EVAL_IDS:-}" ]] || { echo "define EVAL_IDS (p. ej. EVAL_IDS=G1,G3)" >&2; exit 2; }
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-collectids" sandbox "$NET_EGRESS" scripts/eval_ragas_s11.py --collect-only --ids "$EVAL_IDS" --samples-out /evidence/samples-ids.json
+}
+
+step_score_ids() {  # puntúa con las cuatro métricas todas las muestras de collect-ids (el puntuador espera una LISTA)
+  [[ -s "$RUNDIR/samples-ids.json" ]] || { echo "falta $RUNDIR/samples-ids.json: ejecuta collect-ids con el mismo RUN" >&2; exit 2; }
+  python3 -c "
+import json, sys
+data = json.load(open(sys.argv[1], encoding='utf-8'))
+json.dump(data['samples'] if isinstance(data, dict) else data, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+" "$RUNDIR/samples-ids.json" "$RUNDIR/samples-ids.list.json"
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-scoreids" no "$NET_EGRESS" scripts/score_ragas_s11.py /evidence/samples-ids.list.json --out /evidence/scores-ids.json
+}
+
 step_score_1() {  # puntúa la muestra única de collect-1 con las cuatro métricas (el puntuador espera una LISTA de muestras)
   local samples="$RUNDIR/samples-1.json"
   [[ -s "$samples" ]] || { echo "falta $samples: ejecuta collect-1 con el mismo RUN"; exit 2; }
@@ -236,7 +252,7 @@ step_selftest_timeout() {
 
 step_clean() {
   log "limpieza selectiva (solo recursos con el prefijo $PROJECT)"
-  for name in "$API" "$FAKE" "${PROJECT}-ingest" "${PROJECT}-collect1" "${PROJECT}-score1" "${PROJECT}-collect" "${PROJECT}-baseline" "${PROJECT}-gate" "${PROJECT}-sleeper"; do
+  for name in "$API" "$FAKE" "${PROJECT}-ingest" "${PROJECT}-collect1" "${PROJECT}-score1" "${PROJECT}-collectids" "${PROJECT}-scoreids" "${PROJECT}-collect" "${PROJECT}-baseline" "${PROJECT}-gate" "${PROJECT}-sleeper"; do
     docker rm -f "$name" >/dev/null 2>&1 && echo "contenedor $name eliminado" || true
   done
   docker network disconnect "$NET_INT" "$DB_CONTAINER" >/dev/null 2>&1 || true
@@ -251,6 +267,8 @@ case "$STEP" in
   ingest) step_ingest ;;
   collect-1) step_collect_1 ;;
   score-1) step_score_1 ;;
+  collect-ids) step_collect_ids ;;
+  score-ids) step_score_ids ;;
   collect) step_collect ;;
   baseline) step_baseline ;;
   gate) step_gate ;;

@@ -16,7 +16,7 @@ Este cambio porta **solo** esas mejoras. Depende de `session-09-rag-estimacion-f
 - **Gate de alucinaciones**: ancla numérica determinista (horas históricas de los chunks citados) + juez LLM estricto en
   una sola llamada; una línea que sobreestima su evidencia más allá de la tolerancia o que el juez no respalda queda
   `degraded` y rebaja la confianza a `low`. Nueva etapa `POST /v1/estimate/stages/verify`.
-- **Aumentación del contexto**: compresión extractiva (líneas con cifras o ids) y reordenación de bordes contra
+- **Aumentación del contexto**: compresión extractiva (líneas con cifras o ids y la identidad del componente) y reordenación de bordes contra
   *lost-in-the-middle*, conmutables.
 - **Síntesis de rangos**: cuando la dispersión de los vecinos supera un umbral, la tarea añade un rango de horas con un
   motivo, sin cambiar la cifra puntual.

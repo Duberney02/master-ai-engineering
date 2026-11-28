@@ -66,6 +66,11 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
 - Pasos: `prepare`, `ingest` (solo los 15 presupuestos de `budgets_sample.json`: 15 documentos, 52 chunks, 1536 dimensiones),
   `collect-1` (una consulta), `score-1` (las cuatro métricas sobre esa muestra), `collect` (las seis), `baseline`, `gate`,
   `selftest-timeout` y `clean`. Cada paso usa el mismo `RUN` para compartir evidencias (`RUN=<id>`; por defecto, la fecha).
+- `collect-ids` y `score-ids` ejecutan solo las consultas de `EVAL_IDS` (p. ej. `EVAL_IDS=G1,G3`) y puntúan todas sus muestras
+  con las cuatro métricas, sin versionar ninguna línea base. Es el procedimiento reproducible de las comparaciones antes/después
+  (el selector `--ids` de `eval_ragas_s11.py` rechaza identificadores inexistentes o duplicados y registra la selección en el manifiesto).
+- `estimador-cag/scripts/compare_compression_s11.py` compara offline, sin red ni IA, la compresión original y la vigente sobre los
+  chunks reales de G1 a G6.
 - Proyecto `verify-s11*`; base `estimator_s11eval` en la red interna `<proyecto>-int`. Solo los procesos que llaman a OpenAI se
   conectan además a la red con egreso. La caché semántica está desactivada y se habilitan el gate de alucinaciones y la aumentación.
 - Modelos: `EVAL_LLM_MODEL` (por defecto `gpt-4o-mini`) y `EVAL_JUDGE_MODEL` (por defecto el mismo). Compatibilidad de

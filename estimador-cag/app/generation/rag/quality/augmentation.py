@@ -2,9 +2,14 @@
 
 Ambas son funciones PURAS sin LLM y NO tocan los ids de los chunks (lo que cita la estimación):
 
-* **Compresión extractiva**: de cada chunk se conservan solo las líneas con cifras o identificadores; el resto es
-  relleno que gasta presupuesto de tokens sin respaldar ninguna cifra. Si ninguna línea califica, el chunk se deja
-  intacto (un chunk vacío sería una fuente citable sin contenido).
+* **Compresión extractiva**: de cada chunk se conservan las líneas con cifras o identificadores y las líneas de
+  IDENTIDAD y EVIDENCIA del registro (`Project:`, `Component:`, `Description:`); el resto (atributos como `Tech stack:`
+  y `Complexity:`, líneas en blanco, prosa de relleno) gasta presupuesto de tokens sin respaldar ninguna cifra. Si
+  ninguna línea califica, el chunk se deja intacto (un chunk vacío sería una fuente citable sin contenido).
+
+  Una cifra sin su entidad no es evidencia: «Estimated hours: 140» sin el componente al que pertenece no se puede citar
+  ni verificar. Por eso el nombre y la descripción de un componente se conservan aunque no contengan cifras (antes se
+  eliminaban, porque la heurística solo miraba cada línea por separado; ver el delta `context-augmentation`).
 * **Reordenación de bordes** (*lost-in-the-middle*): los modelos atienden mejor al principio y al final del contexto que
   al centro. Con los chunks de más a menos relevante, los más fuertes pasan a los extremos y los más débiles al medio.
 
@@ -20,12 +25,21 @@ _FIGURE = re.compile(r"\d")
 _IDENTIFIER = re.compile(r"\b[A-Z]{2,}(?:[-_][A-Z0-9]+)+\b")
 
 
+# Etiquetas de las líneas que dicen QUÉ es el registro y de qué trata (formato de `render_component_text`, el que usan
+# los corpus de presupuestos, de tareas y de contradicciones). Se compara tras quitar el `[` de la cabecera.
+_IDENTITY_LABELS = ("project:", "component:", "description:")
+
+
+def _is_identity(line: str) -> bool:
+    return line.lstrip().lstrip("[").lower().startswith(_IDENTITY_LABELS)
+
+
 def _is_informative(line: str) -> bool:
-    return bool(_FIGURE.search(line) or _IDENTIFIER.search(line))
+    return bool(_FIGURE.search(line) or _IDENTIFIER.search(line) or _is_identity(line))
 
 
 def compress_chunk(chunk: RetrievedChunk) -> RetrievedChunk:
-    """El chunk reducido a sus líneas con cifras o identificadores; mismo `id` y metadatos."""
+    """El chunk reducido a sus líneas con cifras, identificadores o identidad del componente; mismo `id` y metadatos."""
     kept = [line for line in chunk.content.splitlines() if _is_informative(line)]
     if not kept:
         return chunk

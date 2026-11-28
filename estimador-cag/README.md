@@ -735,8 +735,10 @@ latencia o alteran el contexto): se encienden con `.env` o en caliente con `PUT 
 
 #### Aumentación del contexto
 
-Con `AUGMENTATION_ENABLED`, tras el truncado por tokens y antes del ensamblado: la **compresión** deja de cada chunk solo las
-líneas con cifras o identificadores (conserva `id` y metadatos; un chunk sin ninguna se deja intacto) y la **reordenación de
+Con `AUGMENTATION_ENABLED`, tras el truncado por tokens y antes del ensamblado: la **compresión** deja de cada chunk las
+líneas con cifras o identificadores y las de identidad del componente (`Project:`, `Component:`, `Description:`), de modo que
+una cifra nunca queda sin su componente; descarta `Tech stack:`, `Complexity:` y líneas en blanco (conserva `id` y metadatos;
+un chunk sin ninguna línea que califique se deja intacto; `scripts/compare_compression_s11.py` la compara offline con la versión original) y la **reordenación de
 bordes** pone los chunks más relevantes al principio y al final del contexto (contra *lost-in-the-middle*). Cada paso se
 conmuta aparte (`AUGMENTATION_COMPRESS`, `AUGMENTATION_REORDER`). Lo aplican el pipeline completo y `stages/assemble`.
 

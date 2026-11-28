@@ -60,10 +60,25 @@ comportamiento con las convenciones de `estimador-cag`.
    temperatura del payload final. Depende de `ChatOpenAI._get_request_payload` (privado, langchain-openai 1.8.5), vigilado
    por pruebas sobre el cuerpo real. Los roles `system` y los límites de tokens no se cambian.
 
+10. **Compresión que conserva la identidad de las cifras.** La evaluación real de G1 (resultado `insufficient`) y G3 mostró
+   que `compress_chunk` eliminaba `Component:` y `Description:` cuando no tenían cifras: el modelo recibía «Estimated
+   hours: 140» sin saber a qué componente pertenecía (55 líneas esenciales perdidas en los 23 componentes únicos de G1 a
+   G6; nombres conservados 2/23 y descripciones 4/23). Las pruebas no lo detectaban porque usaban chunks sintéticos de una
+   línea y no el formato real de varias líneas de `render_component_text`. Corrección mínima y determinista: además de
+   cifras e identificadores se conservan las líneas de identidad y evidencia (`Project:`, `Component:`, `Description:`);
+   se siguen eliminando `Tech stack:`, `Complexity:` y las líneas en blanco. Trade-off: la reducción baja del 57 % al 19 %
+   de tokens (1909 → 1553 en los componentes de G1 a G6) porque casi todo lo que se eliminaba era esencial; se prioriza el
+   significado sobre el tamaño. El truncado por tokens sigue ocurriendo antes de comprimir, así que los límites de
+   contexto no cambian. Alternativas descartadas: desactivar la compresión (pierde su finalidad), comprimir con un LLM
+   (coste y no determinismo) o reescribir la estrategia de aumentación. La relación causal entre la pérdida y los
+   resultados `insufficient` o las métricas bajas se valida experimentalmente repitiendo G1 y G3
+   (`scripts/compare_compression_s11.py` compara offline la función original con la corregida).
+
 ## Risks / Trade-offs
 
 - [Coste y latencia del juez] → conmutable en runtime (`hallucination_gate_enabled`) y `use_judge=false` en la etapa.
-- [Compresión que elimina contexto útil sin cifras] → conmutable por separado (`augmentation_compress`).
+- [Compresión que elimina contexto útil sin cifras] → corregido (decisión 10) y conmutable por separado
+  (`augmentation_compress`).
 - [Conflictos de `ragas` con el lock] → puntuador aislado (decisión 5).
 - [Subclase sobre un método privado de langchain-openai] → pruebas de regresión sobre el cuerpo final; se retira al
   actualizar la dependencia si pasa a existir una interfaz pública.

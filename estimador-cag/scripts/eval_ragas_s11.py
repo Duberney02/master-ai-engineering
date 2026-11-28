@@ -17,6 +17,9 @@ código distinto de cero sin puntuar ni versionar nada.
   fase que necesita la base de datos; la puntuación (`score_ragas_s11.py`) solo necesita `ragas` y una clave de LLM.
   Ninguna salida existente se sobrescribe sin `--overwrite-existing`.
 * Sin flags: recolecta y puntúa con las cuatro métricas e imprime la tabla.
+* `--ids G1,G3` (excluyente con `--limit`): solo esas consultas, para comparaciones reproducibles; rechaza
+  identificadores duplicados o inexistentes antes de gastar, registra la selección en `manifest.golden.selected_ids` y
+  NO se puede combinar con `--write-baseline` (una línea base no sale de una selección parcial). No modifica el golden.
 * `--write-baseline`: además versiona la línea base (`evals/ragas_baseline_s11.json` y su informe `.md`), la referencia
   contra la que `eval_generation_s11.py --gate` detecta regresiones.
 
@@ -87,6 +90,26 @@ class Collected:
 
 def load_golden(path: Path = GOLDEN_PATH) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["queries"]
+
+
+def select_entries(entries: Sequence[dict], ids: Sequence[str] | None) -> list[dict]:
+    """Las consultas del golden set con esos identificadores (en el orden pedido); todas si `ids` es `None`.
+
+    Rechaza identificadores duplicados o inexistentes ANTES de gastar nada. No modifica el golden set."""
+    if ids is None:
+        return list(entries)
+    by_id = {entry["id"]: entry for entry in entries}
+    duplicated = sorted({i for i in ids if list(ids).count(i) > 1})
+    unknown = sorted(set(ids) - set(by_id))
+    if not ids or duplicated or unknown:
+        problems = []
+        if duplicated:
+            problems.append(f"duplicados: {', '.join(duplicated)}")
+        if unknown:
+            problems.append(f"inexistentes: {', '.join(unknown)}")
+        detail = "; ".join(problems) or "vacía"
+        raise ValueError(f"selección de consultas inválida ({detail}); válidos: {', '.join(by_id)}")
+    return [by_id[i] for i in ids]
 
 
 def render_answer(estimate) -> str:
@@ -231,7 +254,13 @@ def dependency_versions(names: Sequence[str] = DEPENDENCIES) -> dict[str, str]:
 
 
 def evaluation_manifest(
-    settings, *, samples: int, judge_model: str, corpus: dict | None = None, now: datetime | None = None
+    settings,
+    *,
+    samples: int,
+    judge_model: str,
+    corpus: dict | None = None,
+    now: datetime | None = None,
+    selected_ids: Sequence[str] | None = None,
 ) -> dict:
     """Metadatos NO sensibles para reproducir la evaluación: código, datos, modelos y toggles de la baseline.
 
@@ -257,7 +286,12 @@ def evaluation_manifest(
             "dirty": os.getenv("EVAL_CODE_DIRTY", "desconocido"),
         },
         "dependencies": dependency_versions(),
-        "golden": {"path": GOLDEN_PATH.name, "sha256": sha256_file(GOLDEN_PATH), "queries": samples},
+        "golden": {
+            "path": GOLDEN_PATH.name,
+            "sha256": sha256_file(GOLDEN_PATH),  # el del archivo ORIGINAL completo, también con una selección
+            "queries": samples,
+            "selected_ids": None if selected_ids is None else list(selected_ids),  # None = el golden set completo
+        },
         "corpus": {"source": CORPUS_PATH.name, "source_sha256": sha256_file(CORPUS_PATH), "database": corpus},
         "models": {
             "provider": settings.llm_provider,
@@ -418,9 +452,25 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer=None, sess
     parser.add_argument("--samples-out", type=Path, default=SAMPLES_PATH)
     parser.add_argument("--limit", type=int, default=None, help="Solo las N primeras consultas.")
     parser.add_argument(
+        "--ids", default=None, help="Solo estas consultas, por identificador y separadas por comas (p. ej. G1,G3)."
+    )
+    parser.add_argument(
         "--overwrite-existing", action="store_true", help="Permite sobrescribir muestras o línea base ya existentes."
     )
     args = parser.parse_args(argv)
+
+    ids = [i.strip() for i in args.ids.split(",")] if args.ids is not None else None
+    if ids is not None and args.limit is not None:
+        print("ERROR: --ids y --limit son excluyentes.", file=sys.stderr)
+        return 2
+    if ids is not None and args.write_baseline:
+        print("ERROR: una línea base no puede salir de una selección parcial de consultas.", file=sys.stderr)
+        return 2
+    try:
+        entries = select_entries(load_golden(), ids)[: args.limit]
+    except ValueError as error:  # antes de gastar: nada se recolecta con una selección inválida
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
 
     protected = [args.samples_out] + ([BASELINE_PATH, REPORT_PATH] if args.write_baseline else [])
     existing = [] if args.overwrite_existing else refuse_overwrite(*protected)
@@ -436,8 +486,7 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer=None, sess
             print("ERROR: hace falta una OPENAI_API_KEY real (el juez de RAGAS es un LLM).", file=sys.stderr)
             return 2
 
-    entries = load_golden()[: args.limit]
-    print(f"Golden set de generación: {len(entries)} consultas.")
+    print(f"Golden set de generación: {len(entries)} consultas" + (f" (selección: {', '.join(ids)})." if ids else "."))
     if estimator is None:  # ejecución real: la identidad del corpus sale de la base realmente usada
         from app.foundation.persistence.database import SessionLocal
 
@@ -453,7 +502,7 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer=None, sess
     else:
         judge_model = "fake"
     manifest = evaluation_manifest(
-        estimator.settings, samples=len(collected.samples), judge_model=judge_model, corpus=corpus
+        estimator.settings, samples=len(collected.samples), judge_model=judge_model, corpus=corpus, selected_ids=ids
     )
 
     args.samples_out.write_text(

@@ -1,11 +1,19 @@
 ## ADDED Requirements
 
 ### Requirement: Compresión extractiva del contexto
-Con la aumentación habilitada (`augmentation_enabled`, apagada por defecto) y `augmentation_compress` activo (por defecto), el ensamblado SHALL reducir cada chunk a sus líneas que contengan cifras o identificadores en mayúsculas con guion o subrayado, sin cambiar su `id` ni sus metadatos. Si ninguna línea de un chunk califica, el chunk SHALL conservarse intacto. La compresión SHALL ejecutarse tras el truncado por tokens y no usar un LLM.
+Con la aumentación habilitada (`augmentation_enabled`, apagada por defecto) y `augmentation_compress` activo (por defecto), el ensamblado SHALL reducir cada chunk a sus líneas que contengan cifras o identificadores en mayúsculas con guion o subrayado y a las líneas de identidad y evidencia del registro (`Project:`, `Component:` y `Description:`), sin cambiar su `id` ni sus metadatos. La compresión SHALL preservar la información esencial necesaria para interpretar la evidencia: una cifra SHALL NOT quedar separada del componente y de la descripción a los que pertenece, aunque estos no contengan cifras. Los atributos redundantes (`Tech stack:`, `Complexity:`) y las líneas en blanco SHALL poder eliminarse. Si ninguna línea de un chunk califica, el chunk SHALL conservarse intacto. La compresión SHALL ejecutarse tras el truncado por tokens, no ampliar el contenido del chunk y no usar un LLM.
 
 #### Scenario: Líneas informativas
 - **WHEN** un chunk mezcla líneas con cifras y líneas de relleno
 - **THEN** el chunk conserva solo las primeras y mantiene su `id`.
+
+#### Scenario: Componente sin cifras en su nombre ni descripción
+- **WHEN** un chunk tiene `Component: Transaction ledger service`, una descripción sin cifras y `Estimated hours: 140`
+- **THEN** el chunk comprimido conserva el nombre, la descripción y las horas, en ese orden y juntos.
+
+#### Scenario: Atributos redundantes
+- **WHEN** el chunk incluye `Tech stack:`, `Complexity:` y líneas en blanco
+- **THEN** el chunk comprimido no las incluye y tiene menos tokens que el original.
 
 #### Scenario: Chunk sin líneas informativas
 - **WHEN** ninguna línea tiene cifras ni identificadores

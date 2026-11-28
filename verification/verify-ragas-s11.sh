@@ -4,6 +4,7 @@
 #   MODE=rehearsal PROJECT=verify-s11dry HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # ensayo OFFLINE: proveedor simulado
 #   MODE=real      PROJECT=verify-s11eval HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # evaluación REAL: cuesta dinero
 #
+# Para gpt-6-luna: EVAL_LLM_MODEL=gpt-6-luna EVAL_SEND_TEMPERATURE=false EVAL_REASONING_EFFORT=none (ver README).
 # Pasos: prepare | ingest | collect-1 | score-1 | collect | baseline | gate | selftest-timeout | clean
 # Reglas: proyecto Docker `verify-s11*` propio; base de datos propia en una red INTERNA; solo los contenedores que llaman a
 # OpenAI se conectan además a la red con egreso; HEAVY_LOCK en las operaciones pesadas; guardia de EXT4; evidencias por
@@ -38,11 +39,17 @@ TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-1800}"
 # Configuración efectiva de la evaluación (nombres reales de `Settings`). Los modelos se pueden sustituir al ejecutar.
 EVAL_LLM_MODEL="${EVAL_LLM_MODEL:-gpt-4o-mini}"
 EVAL_JUDGE_MODEL="${EVAL_JUDGE_MODEL:-$EVAL_LLM_MODEL}"
+EVAL_SEND_TEMPERATURE="${EVAL_SEND_TEMPERATURE:-true}"      # false: omite `temperature` (gpt-6-luna solo admite el valor de fábrica)
+EVAL_REASONING_EFFORT="${EVAL_REASONING_EFFORT:-}"          # vacío: no se envía; p. ej. none para gpt-6-luna
 CFG=(
   -e LLM_PROVIDER=openai -e "LLM_MODEL=$EVAL_LLM_MODEL" -e "HALLUCINATION_JUDGE_MODEL=$EVAL_JUDGE_MODEL"
   -e EMBEDDING_MODEL=text-embedding-3-small -e MODERATION_ENABLED=false
   -e HALLUCINATION_GATE_ENABLED=true -e AUGMENTATION_ENABLED=true -e AUGMENTATION_COMPRESS=true -e AUGMENTATION_REORDER=true
   -e "RAGAS_JUDGE_MODEL=$EVAL_JUDGE_MODEL" -e RAGAS_EMBEDDING_MODEL=text-embedding-3-small -e RAGAS_DO_NOT_TRACK=true
+  # Compatibilidad de parámetros, SIEMPRE explícita (el proveedor puede rechazar `temperature`: gpt-6-luna). Pipeline:
+  # LLM_*; juez RAGAS: RAGAS_*. Con los valores por defecto (true / vacío) el comportamiento es el histórico.
+  -e "LLM_SEND_TEMPERATURE=$EVAL_SEND_TEMPERATURE" -e "LLM_REASONING_EFFORT=$EVAL_REASONING_EFFORT"
+  -e "RAGAS_SEND_TEMPERATURE=$EVAL_SEND_TEMPERATURE" -e "RAGAS_REASONING_EFFORT=$EVAL_REASONING_EFFORT"
   -e LLM_TIMEOUT="${EVAL_LLM_TIMEOUT:-120}" -e LLM_RETRIES="${EVAL_LLM_RETRIES:-1}"
   -e PYTHONDONTWRITEBYTECODE=1 -e TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
 )
@@ -148,6 +155,7 @@ host = str(s.database_url).split('@')[1]
 print('DATABASE_URL efectiva (host/base):', host)
 assert host == 'api-db:5432/$DB_NAME', host
 print('redis_url:', s.redis_url, '| llm:', s.llm_provider, s.llm_model, '| embedding:', s.embedding_model, s.embedding_dimensions)
+print('temperature se envía:', s.llm_send_temperature, '| reasoning_effort:', s.llm_reasoning_effort, '| RAGAS juez:', os.environ.get('RAGAS_SEND_TEMPERATURE'), os.environ.get('RAGAS_REASONING_EFFORT'))
 print('gate:', s.hallucination_gate_enabled, '| aumentación:', s.augmentation_enabled, '| juez:', s.hallucination_judge_model)
 print('OPENAI_BASE_URL definida:', bool(os.environ.get('OPENAI_BASE_URL')))
 assert s.redis_url is None, 'la caché semántica debe estar desactivada'

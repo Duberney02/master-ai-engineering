@@ -41,6 +41,49 @@ EMBEDDING_MODEL = os.getenv("RAGAS_EMBEDDING_MODEL", "text-embedding-3-small")
 # operación. NO son un límite de gasto: acotan la amplificación por reintentos y la concurrencia, no el consumo total.
 RAGAS_RUN_CONFIG = {"max_workers": 2, "max_retries": 2, "timeout": 120}
 SDK_MAX_RETRIES = 0
+# Compatibilidad del juez con modelos que rechazan `temperature` (p. ej. gpt-6-luna: «Only the default (1) value is
+# supported», 400 `unsupported_value`). Sin estas variables el juez se comporta exactamente como antes.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def judge_options() -> dict:
+    """Configuración de compatibilidad del juez, leída del entorno al construirlo (no al importar).
+
+    `RAGAS_SEND_TEMPERATURE=false` omite `temperature` en TODAS las solicitudes del juez; `RAGAS_REASONING_EFFORT`
+    (sin definir o vacío = no se envía) añade `reasoning_effort` a Chat Completions."""
+    send = os.getenv("RAGAS_SEND_TEMPERATURE", "true").strip().lower() not in {"false", "0", "no", "off"}
+    effort = os.getenv("RAGAS_REASONING_EFFORT", "").strip().lower() or None
+    if effort is not None and effort not in REASONING_EFFORTS:
+        raise ValueError(f"RAGAS_REASONING_EFFORT inválido: {effort!r} (válidos: {', '.join(REASONING_EFFORTS)})")
+    return {"send_temperature": send, "reasoning_effort": effort}
+
+
+def build_judge_llm(model: str | None = None, **client_options):
+    """`ChatOpenAI` del juez. Por defecto, el mismo que antes (`temperature=0`, sin reintentos del SDK).
+
+    Con `send_temperature=False` devuelve una subclase mínima: RAGAS reasigna `llm.temperature` (1e-8) en CADA llamada
+    (`LangchainLLMWrapper.generate_text`/`agenerate_text`), así que construir el cliente sin temperatura no basta; la
+    subclase la quita del payload final. No hay interfaz pública que lo permita (`disabled_params` solo filtra los
+    kwargs de la salida estructurada, no el payload). DEPENDENCIA PRIVADA: sobrescribe `ChatOpenAI._get_request_payload`
+    (langchain-openai 1.8.5), que usan `_generate`, `_agenerate`, `_stream` y `_astream`; si una versión futura lo
+    renombra, `tests/test_judge_compat_s11.py` falla en lugar de enviar la temperatura en silencio.
+
+    `client_options` se reenvía al constructor (las pruebas inyectan un transporte HTTP simulado)."""
+    from langchain_openai import ChatOpenAI
+
+    options = judge_options()
+    model = model or JUDGE_MODEL
+    extra = {"reasoning_effort": options["reasoning_effort"]} if options["reasoning_effort"] else {}
+    if options["send_temperature"]:
+        return ChatOpenAI(model=model, temperature=0, max_retries=SDK_MAX_RETRIES, **extra, **client_options)
+
+    class ChatOpenAIWithoutTemperature(ChatOpenAI):
+        def _get_request_payload(self, input_, *, stop=None, **kwargs):  # noqa: ANN001
+            payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+            payload.pop("temperature", None)
+            return payload
+
+    return ChatOpenAIWithoutTemperature(model=model, max_retries=SDK_MAX_RETRIES, **extra, **client_options)
 
 
 def has_real_key() -> bool:
@@ -66,7 +109,7 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
     if unknown:
         raise ValueError(f"métricas desconocidas: {sorted(unknown)}")
 
-    from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+    from langchain_openai import OpenAIEmbeddings
     from ragas import EvaluationDataset, evaluate
     from ragas.dataset_schema import SingleTurnSample
     from ragas.embeddings import LangchainEmbeddingsWrapper
@@ -80,7 +123,7 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
         "context_precision": context_precision,
         "context_recall": context_recall,
     }
-    llm = LangchainLLMWrapper(ChatOpenAI(model=JUDGE_MODEL, temperature=0, max_retries=SDK_MAX_RETRIES))
+    llm = LangchainLLMWrapper(build_judge_llm())
     embeddings = LangchainEmbeddingsWrapper(OpenAIEmbeddings(model=EMBEDDING_MODEL, max_retries=SDK_MAX_RETRIES))
     run_config = RunConfig(**RAGAS_RUN_CONFIG)
 

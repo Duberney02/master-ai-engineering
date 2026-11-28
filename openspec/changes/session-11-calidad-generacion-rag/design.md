@@ -48,15 +48,25 @@ comportamiento con las convenciones de `estimador-cag`.
    `--overwrite-existing`. La línea base añade un `manifest` sin secretos (modelos, toggles, hashes, límites). RAGAS
    0.3.1 se configura con `RunConfig(max_workers=2, max_retries=2, timeout=120)` y `raise_exceptions=True`
    (`max_retries` son intentos totales) y el SDK del evaluador sin reintentos propios: acotan la amplificación, no el gasto.
-9. **Modelo.** `gpt-4o-mini` se retira el 14 de enero de 2027. El cambio a `gpt-6-luna` queda condicionado a una
-   verificación real de compatibilidad (temperatura fija 0,3 en el wrapper, tokens de razonamiento dentro de
-   `max_completion_tokens`); no se cambian los modelos predeterminados.
+9. **Modelo.** `gpt-4o-mini` se retira el 14 de enero de 2027. No se cambian los modelos predeterminados. La verificación
+   real confirmó que `gpt-6-luna` rechaza `temperature=0.3` (HTTP 400, `unsupported_value`, parámetro `temperature`: «Only
+   the default (1) value is supported»). Solución retrocompatible y explícita, sin detección por nombre de modelo:
+   `LLM_SEND_TEMPERATURE` (por defecto `true`; `false` omite `temperature` en solicitudes normales y de streaming) y
+   `LLM_REASONING_EFFORT` (por defecto sin definir; valores de Chat Completions `none|minimal|low|medium|high|xhigh|max`,
+   y `none` evita que los tokens de razonamiento consuman `max_completion_tokens`). La clave de caché incorpora ambos
+   solo cuando difieren del defecto. El juez de RAGAS usa `RAGAS_SEND_TEMPERATURE` y `RAGAS_REASONING_EFFORT`: RAGAS
+   reasigna `llm.temperature` en cada llamada (1e-8 con `n=1`, 0,3 con `n>1`), no hay interfaz pública que lo evite
+   (`disabled_params` solo filtra la salida estructurada) y por eso una subclase mínima de `ChatOpenAI` quita la
+   temperatura del payload final. Depende de `ChatOpenAI._get_request_payload` (privado, langchain-openai 1.8.5), vigilado
+   por pruebas sobre el cuerpo real. Los roles `system` y los límites de tokens no se cambian.
 
 ## Risks / Trade-offs
 
 - [Coste y latencia del juez] → conmutable en runtime (`hallucination_gate_enabled`) y `use_judge=false` en la etapa.
 - [Compresión que elimina contexto útil sin cifras] → conmutable por separado (`augmentation_compress`).
 - [Conflictos de `ragas` con el lock] → puntuador aislado (decisión 5).
+- [Subclase sobre un método privado de langchain-openai] → pruebas de regresión sobre el cuerpo final; se retira al
+  actualizar la dependencia si pasa a existir una interfaz pública.
 
 ## Migration Plan
 

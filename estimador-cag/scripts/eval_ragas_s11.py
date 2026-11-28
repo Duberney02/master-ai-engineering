@@ -214,8 +214,6 @@ DEPENDENCIES = (
     "ragas", "datasets", "langchain-openai", "langchain-core", "openai", "pydantic", "sqlalchemy", "pgvector",
 )
 CORPUS_PATH = ROOT / "data" / "budgets_sample.json"
-# Fijada en `app/foundation/llm/service.py` y `wrapper.py` (no es configurable): la baseline la declara.
-GENERATION_TEMPERATURE = 0.3
 
 
 def sha256_file(path: Path) -> str:
@@ -239,7 +237,15 @@ def evaluation_manifest(
 
     Nunca incluye claves ni URLs con credenciales: `database_url` y `openai_api_key` no se leen. El commit lo da quien
     ejecuta (`EVAL_CODE_COMMIT`, `EVAL_CODE_DIRTY`) porque el contenedor solo monta `estimador-cag/`, sin `.git`."""
-    from score_ragas_s11 import RAGAS_RUN_CONFIG, SDK_MAX_RETRIES  # no importa `ragas` hasta puntuar
+    from score_ragas_s11 import RAGAS_RUN_CONFIG, SDK_MAX_RETRIES, judge_options  # no importa `ragas` hasta puntuar
+
+    from app.foundation.llm.wrapper import openai_request_options
+    from app.generation.rag import estimator as pipeline_module
+    from app.generation.rag import query_reformulator as reformulator_module
+    from app.generation.rag.quality import hallucination as gate_module
+
+    sent = openai_request_options(settings) if settings.llm_provider == "openai" else {}
+    judge = judge_options()
 
     from app.foundation.llm.runtime_config import RetrievalToggles
 
@@ -284,7 +290,18 @@ def evaluation_manifest(
             "synthesis": "no evaluada: actúa solo en POST /v1/estimate/tasks/hours",
         },
         "llm": {
-            "temperature": GENERATION_TEMPERATURE,
+            # Valor enviado a la API ("omitida" = no se envía: rige el valor de fábrica del proveedor).
+            "temperature": sent.get("temperature", "omitida"),
+            "temperature_sent": "temperature" in sent,
+            "reasoning_effort": sent.get("reasoning_effort", "sin definir (no se envía)"),
+            # Límites de salida (`max_completion_tokens`) que usa el pipeline; no se ajustan para la evaluación.
+            "max_completion_tokens": {
+                "reformulation": reformulator_module._MAX_TOKENS,
+                "reformulation_fallback": reformulator_module._FALLBACK_MAX_TOKENS,
+                "generation": pipeline_module._GENERATION_MAX_TOKENS,
+                "hallucination_judge": gate_module._JUDGE_MAX_TOKENS,
+                "ragas_judge": "sin límite (RAGAS no lo fija)",
+            },
             "timeout_seconds": settings.llm_timeout,
             "sdk_retries": settings.llm_retries,
             "semantic_cache_enabled": bool(settings.redis_url),
@@ -293,6 +310,12 @@ def evaluation_manifest(
             "run_config": RAGAS_RUN_CONFIG,
             "sdk_max_retries": SDK_MAX_RETRIES,
             "raise_exceptions": True,
+            "judge": {
+                # RAGAS fija su propia temperatura en cada llamada cuando se envía; con la compatibilidad, se omite.
+                "temperature": "gestionada por RAGAS (1e-8 por llamada)" if judge["send_temperature"] else "omitida",
+                "temperature_sent": judge["send_temperature"],
+                "reasoning_effort": judge["reasoning_effort"] or "sin definir (no se envía)",
+            },
             "do_not_track": os.getenv("RAGAS_DO_NOT_TRACK", "no definida"),
             "metrics": list(METRICS),
         },

@@ -795,7 +795,12 @@ detienen la ejecución sin versionar nada, y las salidas existentes no se sobres
 Los scripts de RAGAS se ejecutan con la imagen de pruebas (`api-test`), que incluye `ragas` y `evals/`; la imagen `runtime` del
 servicio no los trae, así que `docker compose exec estimador-cag …` no sirve para la evaluación. Necesitan `DATABASE_URL` y una
 `OPENAI_API_KEY` real, y deben apuntar a una base propia de un proyecto `verify-*`, nunca a la pila operativa. El procedimiento
-aislado completo está pendiente de validación.
+aislado está en `verification/verify-ragas-s11.sh` (ver `verification/README.md`).
+
+Compatibilidad con modelos que rechazan `temperature` (`gpt-6-luna` responde 400 `unsupported_value`): el pipeline usa
+`LLM_SEND_TEMPERATURE=false` y `LLM_REASONING_EFFORT=none`, y el juez de RAGAS `RAGAS_SEND_TEMPERATURE=false` y
+`RAGAS_REASONING_EFFORT=none`. Por defecto (`true` y sin definir) nada cambia. El manifiesto registra lo que realmente se
+envía. El juez usa una subclase mínima de `ChatOpenAI` que depende de `_get_request_payload` (privado de langchain-openai).
 
 Con el stack raíz levantado y las claves en `estimador-cag/.env`:
 

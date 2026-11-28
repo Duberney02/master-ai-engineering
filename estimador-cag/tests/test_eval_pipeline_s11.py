@@ -633,3 +633,33 @@ def test_collect_only_does_not_need_a_scoring_key(tmp_path, monkeypatch):
     )
 
     assert code == 0
+
+
+def test_the_manifest_records_omitted_parameters_and_the_judge_compatibility(monkeypatch):
+    from tests._fakes import openai_settings
+
+    monkeypatch.setenv("RAGAS_SEND_TEMPERATURE", "false")
+    monkeypatch.setenv("RAGAS_REASONING_EFFORT", "none")
+    settings = openai_settings(llm_send_temperature=False, llm_reasoning_effort="none")
+
+    manifest = collect.evaluation_manifest(settings, samples=1, judge_model="gpt-6-luna", corpus=None)
+
+    llm, judge = manifest["llm"], manifest["ragas"]["judge"]
+    assert llm["temperature"] == "omitida" and llm["temperature_sent"] is False and llm["reasoning_effort"] == "none"
+    assert judge["temperature_sent"] is False and judge["temperature"] == "omitida" and judge["reasoning_effort"] == "none"
+    limits = llm["max_completion_tokens"]
+    assert limits["reformulation"] == 1000 and limits["generation"] == 8000 and limits["hallucination_judge"] == 2000
+    assert manifest["ragas"]["run_config"] == {"max_workers": 2, "max_retries": 2, "timeout": 120}
+
+
+def test_the_manifest_defaults_declare_the_historical_temperature_and_no_reasoning_effort(monkeypatch):
+    from tests._fakes import openai_settings
+
+    monkeypatch.delenv("RAGAS_SEND_TEMPERATURE", raising=False)
+    monkeypatch.delenv("RAGAS_REASONING_EFFORT", raising=False)
+
+    manifest = collect.evaluation_manifest(openai_settings(), samples=1, judge_model="x", corpus=None)
+
+    assert manifest["llm"]["temperature"] == 0.3 and manifest["llm"]["temperature_sent"] is True
+    assert "sin definir" in manifest["llm"]["reasoning_effort"]
+    assert manifest["ragas"]["judge"]["temperature_sent"] is True

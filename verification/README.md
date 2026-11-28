@@ -68,7 +68,10 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
   `selftest-timeout` y `clean`. Cada paso usa el mismo `RUN` para compartir evidencias (`RUN=<id>`; por defecto, la fecha).
 - Proyecto `verify-s11*`; base `estimator_s11eval` en la red interna `<proyecto>-int`. Solo los procesos que llaman a OpenAI se
   conectan además a la red con egreso. La caché semántica está desactivada y se habilitan el gate de alucinaciones y la aumentación.
-- Modelos: `EVAL_LLM_MODEL` (por defecto `gpt-4o-mini`) y `EVAL_JUDGE_MODEL` (por defecto el mismo). Se fijan `RAGAS_DO_NOT_TRACK=true`,
+- Modelos: `EVAL_LLM_MODEL` (por defecto `gpt-4o-mini`) y `EVAL_JUDGE_MODEL` (por defecto el mismo). Compatibilidad de
+  parámetros: `EVAL_SEND_TEMPERATURE` (por defecto `true`) y `EVAL_REASONING_EFFORT` (por defecto vacío = no se envía) se aplican
+  al pipeline (`LLM_SEND_TEMPERATURE`, `LLM_REASONING_EFFORT`) y al juez RAGAS (`RAGAS_SEND_TEMPERATURE`, `RAGAS_REASONING_EFFORT`).
+  `gpt-6-luna` rechaza `temperature=0.3` (400 `unsupported_value`): se evalúa con `EVAL_SEND_TEMPERATURE=false EVAL_REASONING_EFFORT=none`. Se fijan `RAGAS_DO_NOT_TRACK=true`,
   `LLM_TIMEOUT` y `LLM_RETRIES`; RAGAS usa `RunConfig(max_workers=2, max_retries=2, timeout=120)` y `raise_exceptions=True`.
 - La credencial real sale de `estimador-cag/.env` (ignorado por Git, no versionado): el arnés lee **solo** la línea `OPENAI_API_KEY`,
   la valida (no vacía, no ficticia) y la entrega con `docker create -e OPENAI_API_KEY`, sin imprimirla, sin copiarla a otro archivo y

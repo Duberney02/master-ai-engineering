@@ -87,6 +87,33 @@ presentarse como un límite de gasto.
 - **WHEN** se puntúa una muestra
 - **THEN** `evaluate` recibe `max_workers=2`, `max_retries=2`, `timeout=120` y `raise_exceptions=true`.
 
+### Requirement: Compatibilidad de parámetros del modelo
+Las solicitudes a OpenAI del estimador SHALL poder omitir `temperature` mediante `LLM_SEND_TEMPERATURE=false` y SHALL poder
+enviar `reasoning_effort` mediante `LLM_REASONING_EFFORT`, ambos como configuración explícita (sin detección por nombre de
+modelo), en solicitudes normales y de streaming y sin afectar a Anthropic. Con los valores por defecto (`true` y sin definir)
+el cuerpo de la solicitud y la clave de caché SHALL ser idénticos a los anteriores; las configuraciones de generación
+distintas SHALL NOT compartir clave de caché. El juez de RAGAS SHALL poder omitir `temperature` aunque RAGAS la reasigne en
+cada llamada (`RAGAS_SEND_TEMPERATURE=false`) y enviar `reasoning_effort` (`RAGAS_REASONING_EFFORT`); sin esas variables se
+comporta como antes. El manifiesto SHALL registrar si la temperatura se envía u omite, el esfuerzo de razonamiento y los límites
+de tokens, y SHALL NOT atribuir una temperatura que no se envía. Motivo: `gpt-6-luna` rechaza `temperature=0.3` con un 400
+`unsupported_value` («Only the default (1) value is supported»).
+
+#### Scenario: Comportamiento por defecto
+- **WHEN** no se definen `LLM_SEND_TEMPERATURE` ni `LLM_REASONING_EFFORT`
+- **THEN** la solicitud OpenAI lleva `temperature=0.3`, no lleva `reasoning_effort` y la clave de caché es la histórica.
+
+#### Scenario: Temperatura omitida
+- **WHEN** `LLM_SEND_TEMPERATURE=false`
+- **THEN** ni la solicitud normal ni la de streaming incluyen `temperature`, y la clave de caché difiere de la de por defecto.
+
+#### Scenario: Esfuerzo de razonamiento configurado
+- **WHEN** `LLM_REASONING_EFFORT=none`
+- **THEN** la solicitud OpenAI incluye `reasoning_effort="none"` y los límites de tokens de salida no cambian.
+
+#### Scenario: Juez de RAGAS sin temperatura
+- **WHEN** `RAGAS_SEND_TEMPERATURE=false` y RAGAS reasigna `temperature` en una llamada síncrona, asíncrona o con `n` mayor que uno
+- **THEN** el cuerpo final enviado no incluye `temperature`.
+
 ### Requirement: Línea base con las cuatro métricas
 La línea base SHALL calcular `faithfulness`, `answer_relevancy`, `context_precision` y `context_recall` como media por métrica ignorando las muestras sin valor, y registrar el modelo del juez, el número de consultas, los resultados por consulta y las comprobaciones propias. SHALL versionarse como JSON más un informe Markdown con `--write-baseline`.
 

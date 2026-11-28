@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     allowed_models: str = ""
     llm_timeout: float = Field(default=60, gt=0, le=600)
     llm_retries: int = Field(default=2, ge=0, le=5)
+    # Solo para solicitudes a OpenAI (Anthropic no las usa). `LLM_SEND_TEMPERATURE=false` omite `temperature`:
+    # algunos modelos (p. ej. gpt-6-luna) solo admiten el valor de fábrica y rechazan 0,3 con un 400
+    # `unsupported_value`. El valor por defecto conserva el comportamiento histórico (temperature=0,3).
+    # `LLM_REASONING_EFFORT` sin definir (o vacío) no envía `reasoning_effort`; con valor, se envía tal cual a Chat
+    # Completions (p. ej. `none` evita que los tokens de razonamiento consuman `max_completion_tokens`).
+    # No hay detección por nombre de modelo: es configuración explícita.
+    llm_send_temperature: bool = True
+    llm_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     fallback_provider: Literal["openai", "anthropic"] | None = None
     fallback_model: str | None = None
     redis_url: str | None = None
@@ -159,6 +167,13 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_app_env(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("llm_reasoning_effort", mode="before")
+    @classmethod
+    def _normalize_reasoning_effort(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower() or None  # vacío = sin definir
+        return value
 
     @field_validator("log_level", mode="before")
     @classmethod

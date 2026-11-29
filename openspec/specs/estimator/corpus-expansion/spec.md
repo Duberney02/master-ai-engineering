@@ -1,4 +1,9 @@
-## ADDED Requirements
+# estimator/corpus-expansion Specification
+
+## Purpose
+Ampliar de forma incremental el corpus indexado con trabajos observables, sin duplicados y con estadísticas de los índices HNSW de todas las colecciones.
+
+## Requirements
 
 ### Requirement: POST /embeddings/index/runs
 El servicio SHALL exponer `POST /embeddings/index/runs` con `budgets` (1 a 50), `document_type` y `chunk_type` (`^[a-z_]+$`), que registre un trabajo, amplíe la colección `budget` en segundo plano sin bloquear el event loop y responda `202` con `job_id`, `documents_total` y `status`. SHALL responder `422` ante un lote inválido o mayor de 50, `503` sin base de datos y `500` con mensaje genérico si no hay embedder disponible. SHALL usar el modelo de embeddings del corpus existente.

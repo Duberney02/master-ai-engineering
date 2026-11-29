@@ -1,4 +1,9 @@
-## ADDED Requirements
+# estimator/hours-range-synthesis Specification
+
+## Purpose
+Expresar un rango de horas explicado, con respaldo determinista, cuando los precedentes históricos de una tarea se contradicen, en lugar de promediarlos sin advertirlo.
+
+## Requirements
 
 ### Requirement: Rango de horas ante precedentes contradictorios
 Con la síntesis habilitada (`synthesis_enabled`, apagada por defecto), una tarea de `POST /v1/estimate/tasks/hours` con más de un vecino y dispersión (coeficiente de variación) superior al umbral `synthesis_contradiction_threshold` (por defecto 0,35, rango 0–5) SHALL incluir `hours_range` con `low`, `high` y `reason`. Los límites SHALL ser el mínimo y el máximo de las horas de los vecinos, de forma determinista. La cifra puntual SHALL NOT cambiar. Una tarea sin coincidencia, con un solo vecino o con dispersión coherente SHALL NOT llevar rango ni disparar una llamada al LLM.

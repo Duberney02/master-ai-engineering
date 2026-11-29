@@ -1,3 +1,6 @@
+## Purpose
+Reducir y reordenar el contexto recuperado antes de generar, conservando la identidad de las cifras (componente, descripción y horas) y los identificadores de los chunks, de forma conmutable en runtime.
+
 ## ADDED Requirements
 
 ### Requirement: Compresión extractiva del contexto

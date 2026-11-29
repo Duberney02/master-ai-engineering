@@ -1,3 +1,6 @@
+## Purpose
+Calificar cada línea fundamentada de una estimación con un ancla numérica determinista y un juez LLM estricto, y rebajar la confianza cuando las cifras no estén respaldadas por la evidencia.
+
 ## ADDED Requirements
 
 ### Requirement: Ancla numérica determinista

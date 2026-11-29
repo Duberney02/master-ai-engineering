@@ -1,4 +1,9 @@
-## ADDED Requirements
+# estimator/citation-verification Specification
+
+## Purpose
+Exigir que cada línea fundamentada de una estimación cite chunks recuperados con evidencia literal, informar las citas colgantes por línea y reintentar o rebajar la confianza cuando persistan.
+
+## Requirements
 
 ### Requirement: Citas por línea con evidencia literal
 Cada tarea de una estimación fundamentada SHALL declarar `grounded` y una lista `sources`. Cada fuente SHALL llevar `chunk_id`, `document_id` (cuando el chunk lo tiene) y `evidence`, un fragmento literal no vacío del chunk que respalda la cifra de la línea. Una línea con `grounded=true` SHALL citar al menos una fuente y llevar `engineer_days`. Una línea con `grounded=false` SHALL NOT citar fuentes ni llevar `engineer_days` (nulo) y SHALL NOT contar en el total de jornadas. Una violación de esta integridad SHALL provocar el turno de corrección de la salida estructurada. El contrato de la estimación es aditivo: `sources` por línea pasa de ids a objetos de cita.

@@ -1,3 +1,6 @@
+## Purpose
+Evaluar la calidad de la generación RAG por capas (pruebas offline, gate cuantitativo determinista y RAGAS real) con línea base, evidencia reproducible, revisión explícita de los FAIL semánticos y compatibilidad de parámetros del modelo.
+
 ## ADDED Requirements
 
 ### Requirement: Golden set de generación

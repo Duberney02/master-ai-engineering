@@ -6,8 +6,13 @@ primitiva estructurada del proyecto (`generate_structured`: corrección en la mi
 costes), no Instructor (ver `docs/evaluacion-instructor-litellm.md`).
 
 Los endpoints por etapa (`/v1/estimate/stages/*`) llaman a los MISMOS métodos públicos (`reformulate`, `retrieve`,
-`assemble`, `generate`, `review`); solo `estimate_from_transcript` añade los reintentos correctivos.
+`assemble`, `generate`, `review`, `verify`); solo `estimate_from_transcript` añade los reintentos correctivos.
+
+Sesión 11: `assemble` aplica la aumentación (compresión y reordenación) tras el truncado; el pipeline completo verifica
+las citas por línea y, con el gate habilitado, rebaja la confianza a `low` si alguna línea queda `degraded`.
 """
+
+from dataclasses import dataclass
 
 import structlog
 
@@ -21,19 +26,23 @@ from app.generation.rag.errors import GenerationError, MalformedEstimateError
 from app.generation.rag.idempotency import IdempotencyStore
 from app.generation.rag.observability import log_stage
 from app.generation.rag.prompt_builder import build_generation_messages
+from app.generation.rag.quality.augmentation import augment_chunks
+from app.generation.rag.quality.hallucination import run_gate
 from app.generation.rag.query_reformulator import compose_search_text, reformulate_query
 from app.generation.rag.retriever import ChunkRetriever, RetrievalFilters
 from app.generation.rag.schemas import (
     AssembleResult,
+    CitationReport,
     Estimate,
     EstimationQuery,
     ReformulationResult,
     RetrievalResult,
     RetrievedChunk,
     StructureResult,
+    VerifyReport,
 )
 from app.generation.rag.structure import generate_structure
-from app.generation.rag.validation import check_coherence, fabricated_source_ids
+from app.generation.rag.validation import build_citation_report, check_coherence, fabricated_source_ids
 
 logger = structlog.get_logger(__name__)
 
@@ -68,6 +77,27 @@ def insufficient_estimate(explanation: str = SOFT_FAIL_EXPLANATION) -> Estimate:
 def sector_filter(query: EstimationQuery) -> list[str] | None:
     sector = (query.sector or "").strip().lower()
     return [sector] if sector in KNOWN_SECTORS else None
+
+
+@dataclass(frozen=True)
+class EstimationRun:
+    """Resultado INTERNO del pipeline completo: la estimación final y la evidencia con la que se produjo.
+
+    Lo consume la evaluación (`scripts/eval_ragas_s11.py`); los endpoints públicos siguen devolviendo solo `Estimate`.
+    Es inmutable y se construye por ejecución: dos ejecuciones concurrentes no comparten ningún estado.
+
+    * `retrieved_chunks`: lo recuperado ANTES de ensamblar.
+    * `kept_chunks`: el contexto que realmente vio el modelo (tras truncado, compresión y reordenación).
+    * `gate_report`: el informe del gate de alucinaciones de esta ejecución; `None` si el gate no se aplicó.
+    * `citation_retried` / `coherence_repaired`: si el pipeline tuvo que reintentar la generación.
+    """
+
+    estimate: Estimate
+    retrieved_chunks: tuple[RetrievedChunk, ...] = ()
+    kept_chunks: tuple[RetrievedChunk, ...] = ()
+    gate_report: VerifyReport | None = None
+    citation_retried: bool = False
+    coherence_repaired: bool = False
 
 
 class GroundedEstimator:
@@ -124,13 +154,23 @@ class GroundedEstimator:
             rerank=rerank,
         )
 
-    def assemble(self, chunks: list[RetrievedChunk], max_context_tokens: int | None = None) -> AssembleResult:
+    def assemble(
+        self,
+        chunks: list[RetrievedChunk],
+        max_context_tokens: int | None = None,
+        *,
+        toggles: RetrievalToggles | None = None,
+    ) -> AssembleResult:
+        """Truncado al presupuesto de tokens y, con `toggles.augmentation_enabled`, compresión y reordenación."""
         kept = truncate_to_token_budget(chunks, max_context_tokens or self.settings.max_context_tokens)
+        dropped = len(chunks) - len(kept)
+        if toggles is not None and toggles.augmentation_enabled:
+            kept = augment_chunks(kept, compress=toggles.augmentation_compress, reorder=toggles.augmentation_reorder)
         context_block = build_context_block(kept)
         return AssembleResult(
             context_block=context_block,
             kept_chunks=kept,
-            dropped_count=len(chunks) - len(kept),
+            dropped_count=dropped,
             token_count=count_tokens(context_block),
         )
 
@@ -154,8 +194,45 @@ class GroundedEstimator:
 
     @staticmethod
     def review(estimate: Estimate, kept_chunks: list[RetrievedChunk]) -> tuple[list[int], bool]:
-        """Señales de fundamentación: ids inventados y si cumple la regla de coherencia."""
+        """Señales de fundamentación: ids inventados (globales o por línea) y si cumple la regla de coherencia."""
         return fabricated_source_ids(estimate, {chunk.id for chunk in kept_chunks}), check_coherence(estimate)
+
+    @staticmethod
+    def citation_report(estimate: Estimate, kept_chunks: list[RetrievedChunk]) -> CitationReport:
+        """Informe de citas por línea (`grounded`, `dangling`, `insufficient`) contra el contexto."""
+        return build_citation_report(estimate, {chunk.id for chunk in kept_chunks})
+
+    async def verify(
+        self, estimate: Estimate, kept_chunks: list[RetrievedChunk], *, use_judge: bool = True
+    ) -> VerifyReport:
+        """Gate de alucinaciones: ancla numérica por línea y, con `use_judge`, un juez para toda la estimación.
+
+        Un fallo del juez se propaga (la etapa lo traduce a 502; el pipeline lo degrada a solo-ancla)."""
+        toggles = await self.retrieval_toggles()
+        return await run_gate(
+            estimate,
+            kept_chunks,
+            generate=self._generate,
+            tolerance=toggles.hallucination_numeric_tolerance,
+            use_judge=use_judge,
+            judge_model=self.settings.hallucination_judge_model or self.settings.generation_model,
+        )
+
+    async def _apply_gate(
+        self, estimate: Estimate, kept: list[RetrievedChunk], *, use_judge: bool = True
+    ) -> tuple[Estimate, VerifyReport]:
+        """Pasa el gate y rebaja `high`/`medium` a `low` si alguna línea queda `degraded`. Devuelve también el informe.
+
+        Si el juez falla, el gate se degrada a solo ancla numérica: una verificación caída no tumba la estimación."""
+        try:
+            report = await self.verify(estimate, kept, use_judge=use_judge)
+        except Exception as exc:
+            logger.warning("rag_gate_judge_failed", error_type=type(exc).__name__)
+            report = await self.verify(estimate, kept, use_judge=False)
+        if report.totals.degraded and estimate.confidence in ("high", "medium"):
+            logger.warning("rag_gate_degraded", degraded_count=report.totals.degraded, judge_used=report.judge_used)
+            return estimate.model_copy(update={"confidence": "low"}), report
+        return estimate, report
 
     # --- Pipeline completo -------------------------------------------------------------------------------------
 
@@ -171,13 +248,20 @@ class GroundedEstimator:
                 logger.info("idempotency_hit", source=self._idempotency.backend)
                 return cached
 
-        estimate = await self._run(transcript)
+        estimate = (await self._run(transcript)).estimate
 
         if idempotency_key:
             await self._idempotency.set(idempotency_key, estimate)
         return estimate
 
-    async def _run(self, transcript: str) -> Estimate:
+    async def estimate_with_evidence(self, transcript: str, *, use_judge: bool = True) -> EstimationRun:
+        """El MISMO pipeline que `estimate_from_transcript` (sin caché de idempotencia), con su evidencia.
+
+        Para la evaluación: devuelve la estimación final y los contextos, el informe del gate y los reintentos de ESTA
+        ejecución. `use_judge=False` aplica el gate solo con el ancla numérica. Mismos errores `RagError`."""
+        return await self._run(transcript, use_judge=use_judge)
+
+    async def _run(self, transcript: str, *, use_judge: bool = True) -> EstimationRun:
         with log_stage("reformulation", transcription_chars=len(transcript)):
             reformulation = await self.reformulate(transcript)
         query = reformulation.query
@@ -187,17 +271,20 @@ class GroundedEstimator:
             retrieval = await self.retrieve(reformulation.search_text, filters=RetrievalFilters(sectors=sectors))
         if retrieval.low_confidence:
             logger.info("rag_retrieval_soft_fail", candidates_evaluated=retrieval.candidates_evaluated)
-            return insufficient_estimate()
+            return EstimationRun(insufficient_estimate(), retrieved_chunks=tuple(retrieval.chunks))
 
+        toggles = await self.retrieval_toggles()
         with log_stage("augmentation", chunks_count=len(retrieval.chunks)):
-            assembled = self.assemble(retrieval.chunks)
+            assembled = self.assemble(retrieval.chunks, toggles=toggles)
         context_block, kept = assembled.context_block, assembled.kept_chunks
 
         with log_stage("generation", chunks_count=len(kept)):
             estimate = await self.generate(context_block, query)
 
+        citation_retried = coherence_repaired = False
         fabricated, _ = self.review(estimate, kept)
         if fabricated:
+            citation_retried = True
             with log_stage("citation_retry", fabricated_count=len(fabricated)):
                 estimate = await self.generate(context_block, query, CITATION_FEEDBACK.format(ids=fabricated))
             fabricated, _ = self.review(estimate, kept)
@@ -206,8 +293,21 @@ class GroundedEstimator:
                 estimate = estimate.model_copy(update={"confidence": "low"})
 
         if not check_coherence(estimate):
+            coherence_repaired = True
             with log_stage("coherence_repair"):
                 estimate = await self.generate(context_block, query, COHERENCE_FEEDBACK)
             if not check_coherence(estimate):
                 raise MalformedEstimateError("estimate violates the insufficient-context coherence rule")
-        return estimate
+
+        gate_report: VerifyReport | None = None
+        if toggles.hallucination_gate_enabled and estimate.confidence != "insufficient":
+            with log_stage("hallucination_gate", lines=sum(len(m.tasks) for m in estimate.modules)):
+                estimate, gate_report = await self._apply_gate(estimate, kept, use_judge=use_judge)
+        return EstimationRun(
+            estimate=estimate,
+            retrieved_chunks=tuple(retrieval.chunks),
+            kept_chunks=tuple(kept),
+            gate_report=gate_report,
+            citation_retried=citation_retried,
+            coherence_repaired=coherence_repaired,
+        )

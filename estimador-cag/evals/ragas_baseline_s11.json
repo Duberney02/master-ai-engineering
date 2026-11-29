@@ -1,0 +1,171 @@
+{
+  "generated_at": "2026-11-29T19:41:14+00:00",
+  "judge_model": "gpt-6-luna",
+  "queries": 6,
+  "manifest": {
+    "executed_at": "2026-11-29T19:39:55+00:00",
+    "code": {
+      "commit": "151891b",
+      "dirty": "no"
+    },
+    "dependencies": {
+      "ragas": "0.3.1",
+      "datasets": "5.2.0",
+      "langchain-openai": "1.8.5",
+      "langchain-core": "1.8.4",
+      "openai": "3.13.0",
+      "pydantic": "2.13.5",
+      "sqlalchemy": "2.1.3",
+      "pgvector": "0.5.1"
+    },
+    "golden": {
+      "path": "golden_generation_s11.json",
+      "sha256": "503237241ca5dad2b6890b99db45c87a1fbb2f587b737e529413a8982a0b2e56",
+      "queries": 6,
+      "selected_ids": null
+    },
+    "corpus": {
+      "source": "budgets_sample.json",
+      "source_sha256": "64c2a2372a3cf30c55fcc8d7aaf04c73b9caea64dcb474348eeb6d5253970392",
+      "database": {
+        "chunks": 52,
+        "documents": 15,
+        "embedding_dims": [
+          1536,
+          1536
+        ],
+        "content_md5": "2794c19adbff32905e489fd0f490dcf3"
+      }
+    },
+    "models": {
+      "provider": "openai",
+      "llm_model": "gpt-6-luna",
+      "generation_model": "gpt-6-luna",
+      "reformulation_model": "gpt-6-luna",
+      "hallucination_judge_model": "gpt-6-luna",
+      "ragas_judge_model": "gpt-6-luna",
+      "ragas_embedding_model": "text-embedding-3-small",
+      "embedding_model": "text-embedding-3-small",
+      "embedding_dimensions": 1536
+    },
+    "retrieval": {
+      "search_mode": "vector",
+      "rerank": false,
+      "top_k": 10,
+      "distance_threshold": 0.6,
+      "max_context_tokens": 16384
+    },
+    "session11": {
+      "citation_verification": "siempre activa en el pipeline",
+      "citation_retry": "siempre activo (un reintento)",
+      "hallucination_gate_enabled": true,
+      "hallucination_numeric_tolerance": 0.5,
+      "augmentation_enabled": true,
+      "augmentation_compress": true,
+      "augmentation_reorder": true,
+      "synthesis": "no evaluada: actúa solo en POST /v1/estimate/tasks/hours"
+    },
+    "llm": {
+      "temperature": "omitida",
+      "temperature_sent": false,
+      "reasoning_effort": "none",
+      "max_completion_tokens": {
+        "reformulation": 1000,
+        "reformulation_fallback": 200,
+        "generation": 8000,
+        "hallucination_judge": 2000,
+        "ragas_judge": "sin límite (RAGAS no lo fija)"
+      },
+      "timeout_seconds": 120.0,
+      "sdk_retries": 1,
+      "semantic_cache_enabled": false
+    },
+    "ragas": {
+      "run_config": {
+        "max_workers": 2,
+        "max_retries": 2,
+        "timeout": 120
+      },
+      "sdk_max_retries": 0,
+      "raise_exceptions": true,
+      "judge": {
+        "temperature": "omitida",
+        "temperature_sent": false,
+        "reasoning_effort": "none"
+      },
+      "do_not_track": "true",
+      "metrics": [
+        "faithfulness",
+        "answer_relevancy",
+        "context_precision",
+        "context_recall"
+      ]
+    }
+  },
+  "metrics": {
+    "faithfulness": 0.5043,
+    "answer_relevancy": 0.3752,
+    "context_precision": 0.613,
+    "context_recall": 0.5357
+  },
+  "per_query": [
+    {
+      "id": "G1",
+      "scores": {
+        "faithfulness": 0.4375,
+        "answer_relevancy": 0.2005,
+        "context_precision": 0.6833,
+        "context_recall": 0.7143
+      }
+    },
+    {
+      "id": "G2",
+      "scores": {
+        "faithfulness": 0.2105,
+        "answer_relevancy": 0.2571,
+        "context_precision": 0.1,
+        "context_recall": 0.5
+      }
+    },
+    {
+      "id": "G3",
+      "scores": {
+        "faithfulness": 0.8667,
+        "answer_relevancy": 0.3868,
+        "context_precision": 0.5278,
+        "context_recall": 0.3333
+      }
+    },
+    {
+      "id": "G4",
+      "scores": {
+        "faithfulness": 0.7778,
+        "answer_relevancy": 0.5433,
+        "context_precision": 0.8667,
+        "context_recall": 0.6667
+      }
+    },
+    {
+      "id": "G5",
+      "scores": {
+        "faithfulness": 0.4,
+        "answer_relevancy": 0.606,
+        "context_precision": 0.6833,
+        "context_recall": 0.5
+      }
+    },
+    {
+      "id": "G6",
+      "scores": {
+        "faithfulness": 0.3333,
+        "answer_relevancy": 0.2577,
+        "context_precision": 0.8167,
+        "context_recall": 0.5
+      }
+    }
+  ],
+  "checks": {
+    "dangling_citations": 0,
+    "degraded_lines": 4
+  }
+}

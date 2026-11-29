@@ -9,12 +9,14 @@ salida española, límites de entrada y evaluación de horas; añade metadatos.
 |---|---|---|
 | `LLM_TIMEOUT` | 60 | Segundos por intento SDK, hasta 600 |
 | `LLM_RETRIES` | 2 | Reintentos SDK, de 0 a 5 |
+| `LLM_SEND_TEMPERATURE` | `true` | Solo OpenAI. `false` omite `temperature` (0,3) en solicitudes normales y de streaming; necesario con modelos que solo admiten el valor de fábrica (`gpt-6-luna` responde 400 `unsupported_value`) |
+| `LLM_REASONING_EFFORT` | sin definir | Solo OpenAI. Sin definir no se envía; admite `none`, `minimal`, `low`, `medium`, `high`, `xhigh` y `max`. `none` evita que los tokens de razonamiento consuman `max_completion_tokens`. Ambos ajustes forman parte de la clave de caché cuando difieren del defecto |
 | `FALLBACK_PROVIDER` / `FALLBACK_MODEL` | sin configurar | Alternativa explícita; necesita su clave |
 | `REDIS_URL` | sin configurar | Desactiva caché si no se configura |
 | `CACHE_TTL` | 86400 | Duración máxima en segundos |
 | `CACHE_TIMEOUT` | 0.5 | Timeout Redis en segundos |
 | `MODEL_PRICES` | `{}` | JSON de precios USD por millón de tokens |
-| `ESTIMATOR_API_BASE_URL` | `http://localhost:8000` | URL de la API usada por Streamlit |
+| `ESTIMATOR_API_BASE_URL` | `http://127.0.0.1:8000` | URL de la API usada por los scripts de apoyo; se ejecutan dentro del contenedor (`docker compose exec estimador-cag python scripts/<script>.py`) porque la API no publica puertos |
 
 Ejemplo de precios **ficticios para pruebas**, sustituir por tarifas contratadas:
 
@@ -83,12 +85,10 @@ Desconexión sin done significa respuesta incompleta. Entradas inválidas produc
 HTTP 422 antes del stream. `done` confirma fin del transporte: consultar evaluación
 para detectar truncamiento o estructura inválida. Caché puede emitir un único token.
 
-Demo: abrir `/static/sse_demo.html` en la API. Los clientes Python de
-`app.streamlit_client` limitan la lectura a 600 s y la conexión a 10 s;
-configuraciones extremas pueden requerir adaptar el cliente/proxy. Streamlit usa el
-mismo formato de eventos, pero sobre el contrato estructurado
-`POST /api/v1/estimate/stream`, cuyo `metadata` es `EstimationStreamMetadata`
-(ver README).
+El contrato estructurado `POST /api/v1/estimate/stream` usa el mismo formato de
+eventos; su `metadata` es `EstimationStreamMetadata` (ver README). Los clientes
+y proxies deben admitir lecturas largas: configuraciones extremas pueden requerir
+adaptar sus timeouts.
 
 ## Opciones adicionales
 

@@ -56,7 +56,7 @@ from app.config import Settings, get_settings
 from app.domain.schemas.estimation import DEFAULT_NUM_EXAMPLES, Phase, PreprocessingMode
 from app.foundation.llm.runtime_config import effective_settings
 from app.foundation.llm.wrapper import Completion as _Completion
-from app.foundation.llm.wrapper import LLMWrapper, ProviderFailure, total_cost
+from app.foundation.llm.wrapper import LLMWrapper, ProviderFailure, openai_request_options, total_cost
 from app.foundation.prompts.examples import ExampleFormat, format_examples, select_examples
 
 logger = structlog.get_logger(__name__)
@@ -669,7 +669,7 @@ async def _call_openai(
         response = await client.chat.completions.create(
             model=model,
             messages=[{"role": "system", "content": system_prompt}, *_turns(user_message)],
-            temperature=0.3,
+            **openai_request_options(settings),
             **kwargs,
         )
     except Exception as exc:
@@ -752,7 +752,7 @@ async def _stream_openai(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ],
-            temperature=0.3,
+            **openai_request_options(settings),
             stream=True,
             stream_options={"include_usage": True},
             **kwargs,

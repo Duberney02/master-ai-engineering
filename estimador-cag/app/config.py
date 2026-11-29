@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     allowed_models: str = ""
     llm_timeout: float = Field(default=60, gt=0, le=600)
     llm_retries: int = Field(default=2, ge=0, le=5)
+    # Solo para solicitudes a OpenAI (Anthropic no las usa). `LLM_SEND_TEMPERATURE=false` omite `temperature`:
+    # algunos modelos (p. ej. gpt-6-luna) solo admiten el valor de fábrica y rechazan 0,3 con un 400
+    # `unsupported_value`. El valor por defecto conserva el comportamiento histórico (temperature=0,3).
+    # `LLM_REASONING_EFFORT` sin definir (o vacío) no envía `reasoning_effort`; con valor, se envía tal cual a Chat
+    # Completions (p. ej. `none` evita que los tokens de razonamiento consuman `max_completion_tokens`).
+    # No hay detección por nombre de modelo: es configuración explícita.
+    llm_send_temperature: bool = True
+    llm_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     fallback_provider: Literal["openai", "anthropic"] | None = None
     fallback_model: str | None = None
     redis_url: str | None = None
@@ -139,11 +147,33 @@ class Settings(BaseSettings):
     # umbral la tarea no recibe horas (`has_match=false`).
     task_hours_top_k: int = Field(default=5, ge=1, le=30)
     task_hours_distance_threshold: float = Field(default=0.45, ge=0, le=2)
+    # Calidad de la generación (Sesión 11). Todo apagado por defecto: cuesta latencia (juez) o altera el contexto
+    # (aumentación); actívalo con evidencia (`/api/v1/config/retrieval` lo conmuta sin reiniciar).
+    # Gate de alucinaciones: ancla numérica + juez LLM. Tolerancia RELATIVA sobre el ancla (0,5 = hasta un 50 % más).
+    hallucination_gate_enabled: bool = False
+    hallucination_judge_model: str | None = Field(default=None, min_length=1, max_length=100)
+    hallucination_numeric_tolerance: float = Field(default=0.5, ge=0, le=10, allow_inf_nan=False)
+    # Aumentación del contexto: la compresión extractiva y la reordenación de bordes solo actúan con el interruptor
+    # general encendido (sin LLM, no hay modelo que configurar).
+    augmentation_enabled: bool = False
+    augmentation_compress: bool = True
+    augmentation_reorder: bool = True
+    # Síntesis de rangos: dispersión (coeficiente de variación) a partir de la cual se añade `hours_range`.
+    synthesis_enabled: bool = False
+    synthesis_contradiction_threshold: float = Field(default=0.35, ge=0, le=5, allow_inf_nan=False)
+    synthesis_model: str | None = Field(default=None, min_length=1, max_length=100)
 
     @field_validator("app_env", mode="before")
     @classmethod
     def _normalize_app_env(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("llm_reasoning_effort", mode="before")
+    @classmethod
+    def _normalize_reasoning_effort(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower() or None  # vacío = sin definir
+        return value
 
     @field_validator("log_level", mode="before")
     @classmethod

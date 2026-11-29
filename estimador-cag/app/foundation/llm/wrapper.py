@@ -16,6 +16,23 @@ logger = structlog.get_logger(__name__)
 SUCCESS_REASONS = {"stop", "end_turn", "stop_sequence"}
 
 
+OPENAI_TEMPERATURE = 0.3
+
+
+def openai_request_options(settings: Settings) -> dict:
+    """Parámetros de muestreo/razonamiento que se envían a OpenAI (Chat Completions), normal y streaming.
+
+    Por defecto solo `temperature=0.3` (comportamiento histórico). `LLM_SEND_TEMPERATURE=false` la omite y
+    `LLM_REASONING_EFFORT` añade `reasoning_effort` cuando está definido. Solo OpenAI usa estos parámetros.
+    """
+    options: dict = {}
+    if settings.llm_send_temperature:
+        options["temperature"] = OPENAI_TEMPERATURE
+    if settings.llm_reasoning_effort:
+        options["reasoning_effort"] = settings.llm_reasoning_effort
+    return options
+
+
 class ProviderFailure(HTTPException):
     def __init__(self, status_code: int, detail: str, *, retryable: bool = False):
         super().__init__(status_code=status_code, detail=detail)
@@ -67,14 +84,19 @@ class LLMWrapper:
         thinking_budget: int | None,
         allow_fallback: bool,
     ) -> str:
-        return make_key(
-            system=system,
-            user=user,
-            targets=list(self.targets(model, allow_fallback)),
-            max_tokens=max_tokens,
-            thinking_budget=thinking_budget,
-            temperature=0.3 if self.settings.llm_provider == "openai" else None,
-        )
+        options = openai_request_options(self.settings) if self.settings.llm_provider == "openai" else {}
+        payload: dict = {
+            "system": system,
+            "user": user,
+            "targets": list(self.targets(model, allow_fallback)),
+            "max_tokens": max_tokens,
+            "thinking_budget": thinking_budget,
+            # 0,3 por defecto (clave histórica); None si se omite o si el proveedor no es OpenAI.
+            "temperature": options.get("temperature"),
+        }
+        if "reasoning_effort" in options:  # solo si está configurado: la clave por defecto no cambia
+            payload["reasoning_effort"] = options["reasoning_effort"]
+        return make_key(**payload)
 
     @staticmethod
     def _accepted(accept: Callable[[str], bool] | None, text: str) -> bool:

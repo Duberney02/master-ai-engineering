@@ -1,0 +1,44 @@
+{
+  "reviews": [
+    {
+      "verdict_sha256": "35c67e5a603f72a61aa5110f54f6f277f4870210f635fe5a721f002d16fb4f3b",
+      "evidence": ".verification/evidence/verify-s11eval/20261129T202352/gate-1/verdict.json",
+      "decision": "accepted",
+      "reviewer": "Propietario del proyecto",
+      "date": "2026-11-29",
+      "rationale": "Las evaluaciones independientes sobre código funcionalmente idéntico evidencian una variabilidad considerable del pipeline y del juez RAGAS. No existe evidencia concluyente de una regresión introducida por cambios de código. El gate cuantitativo complementario ha superado las cinco recolecciones históricas y las dos nuevas, y ha detectado los casos anteriores a la corrección de compresión.",
+      "scope": "Aceptación explícita exclusivamente para esta evidencia de la Sesión 11. Reconoce el riesgo residual; no convierte el FAIL en PASS, no certifica calidad semántica global y no autoriza aceptar futuros FAIL (la revisión solo se aplica al archivo cuyo hash declara)."
+    },
+    {
+      "verdict_sha256": "0b30e25988d72eb132ed0d7e5285d0505513500ffdaa8ac918edbbead99d8c87",
+      "evidence": ".verification/evidence/verify-s11eval/20261129T202352/gate-2/verdict.json",
+      "decision": "accepted",
+      "reviewer": "Propietario del proyecto",
+      "date": "2026-11-29",
+      "rationale": "Las evaluaciones independientes sobre código funcionalmente idéntico evidencian una variabilidad considerable del pipeline y del juez RAGAS. No existe evidencia concluyente de una regresión introducida por cambios de código. El gate cuantitativo complementario ha superado las cinco recolecciones históricas y las dos nuevas, y ha detectado los casos anteriores a la corrección de compresión.",
+      "scope": "Aceptación explícita exclusivamente para esta evidencia de la Sesión 11. Reconoce el riesgo residual; no convierte el FAIL en PASS, no certifica calidad semántica global y no autoriza aceptar futuros FAIL (la revisión solo se aplica al archivo cuyo hash declara)."
+    },
+    {
+      "verdict_sha256": "1bd408d3abadf3047635d213e506c5f4a2714bff8fef357fbfdbf55cad0dd3db",
+      "evidence": ".verification/evidence/verify-s11eval/20261129T202352/gate-3/verdict.json",
+      "decision": "accepted",
+      "reviewer": "Propietario del proyecto",
+      "date": "2026-11-29",
+      "rationale": "Las evaluaciones independientes sobre código funcionalmente idéntico evidencian una variabilidad considerable del pipeline y del juez RAGAS. No existe evidencia concluyente de una regresión introducida por cambios de código. El gate cuantitativo complementario ha superado las cinco recolecciones históricas y las dos nuevas, y ha detectado los casos anteriores a la corrección de compresión.",
+      "scope": "Aceptación explícita exclusivamente para esta evidencia de la Sesión 11. Reconoce el riesgo residual; no convierte el FAIL en PASS, no certifica calidad semántica global y no autoriza aceptar futuros FAIL (la revisión solo se aplica al archivo cuyo hash declara)."
+    }
+  ],
+  "documented_fails": [
+    {
+      "id": "original-gate-fail",
+      "evidence": ".verification/evidence/verify-s11eval/20261129T193612/gate.log",
+      "evidence_sha256": "18d984409e14564f6df148686419c5295562a4e7dd4451e4dbf5aad99d5509cb",
+      "note": "Primer FAIL del gate de RAGAS, ejecutado una sola vez sobre el código de la línea base (commit 151891b) con la línea base versionada. No generó `verdict.json`, por eso no se vincula por hash de veredicto y se documenta aparte; el mecanismo de revisión no lo cubre. Medias del gate frente a la línea base: faithfulness 0,368 frente a 0,504 (cae 0,136), answer_relevancy 0,308 frente a 0,375 (cae 0,067), context_precision 0,545 frente a 0,613 (cae 0,068), context_recall 0,508 frente a 0,536 (cae 0,028, dentro de la tolerancia). La línea base y esta evidencia se conservan sin cambios.",
+      "decision": "accepted",
+      "reviewer": "Propietario del proyecto",
+      "date": "2026-11-29",
+      "rationale": "Las evaluaciones independientes sobre código funcionalmente idéntico evidencian una variabilidad considerable del pipeline y del juez RAGAS. No existe evidencia concluyente de una regresión introducida por cambios de código. El gate cuantitativo complementario ha superado las cinco recolecciones históricas y las dos nuevas, y ha detectado los casos anteriores a la corrección de compresión.",
+      "scope": "Aceptación explícita exclusivamente para esta evidencia de la Sesión 11. Reconoce el riesgo residual; no convierte el FAIL en PASS, no certifica calidad semántica global y no autoriza aceptar futuros FAIL (la revisión solo se aplica al archivo cuyo hash declara)."
+    }
+  ]
+}

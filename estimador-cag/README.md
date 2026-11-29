@@ -799,6 +799,11 @@ servicio no los trae, así que `docker compose exec estimador-cag …` no sirve 
 `OPENAI_API_KEY` real, y deben apuntar a una base propia de un proyecto `verify-*`, nunca a la pila operativa. El procedimiento
 aislado está en `verification/verify-ragas-s11.sh` (ver `verification/README.md`).
 
+Estabilidad del gate: `eval_generation_s11.py --gate --evidence-dir DIR` persiste las muestras, las puntuaciones por consulta, los
+tokens que reportó la API y el veredicto (también si es FAIL), y `analyze_stability_s11.py` estima offline los componentes de
+varianza y la probabilidad conjunta de PASS con código sin cambios (evidencia exploratoria con pocas consultas). No cambia el
+veredicto ni la tolerancia de 0,05.
+
 Compatibilidad con modelos que rechazan `temperature` (`gpt-6-luna` responde 400 `unsupported_value`): el pipeline usa
 `LLM_SEND_TEMPERATURE=false` y `LLM_REASONING_EFFORT=none`, y el juez de RAGAS `RAGAS_SEND_TEMPERATURE=false` y
 `RAGAS_REASONING_EFFORT=none`. Por defecto (`true` y sin definir) nada cambia. El manifiesto registra lo que realmente se

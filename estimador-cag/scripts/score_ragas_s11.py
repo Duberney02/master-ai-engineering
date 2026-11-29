@@ -100,10 +100,17 @@ def _number(value: object) -> float | None:
     return None if math.isnan(number) else round(number, 4)
 
 
-def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list[dict[str, float | None]]:
+def score_samples(
+    samples: list[dict], metrics: Sequence[str] = METRICS, usage: dict | None = None
+) -> list[dict[str, float | None]]:
     """Una fila `{métrica: puntuación}` por muestra, en el orden de entrada.
 
     Las métricas que necesitan `reference` se omiten para las muestras sin ella (las filas pueden diferir en claves).
+
+    Con `usage` (un diccionario del llamante, sin estado global) RAGAS cuenta los tokens que la API REPORTA en cada
+    respuesta del juez y se acumulan en `usage["input_tokens"]`/`["output_tokens"]`. Son tokens observados en las
+    respuestas, no facturación; los embeddings de `answer_relevancy` no se cuentan. Sin `usage` el comportamiento es el
+    de siempre (no se registra nada).
     """
     unknown = set(metrics) - set(METRICS)
     if unknown:
@@ -111,6 +118,7 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
 
     from langchain_openai import OpenAIEmbeddings
     from ragas import EvaluationDataset, evaluate
+    from ragas.cost import get_token_usage_for_openai
     from ragas.dataset_schema import SingleTurnSample
     from ragas.embeddings import LangchainEmbeddingsWrapper
     from ragas.llms import LangchainLLMWrapper
@@ -127,6 +135,7 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
     embeddings = LangchainEmbeddingsWrapper(OpenAIEmbeddings(model=EMBEDDING_MODEL, max_retries=SDK_MAX_RETRIES))
     run_config = RunConfig(**RAGAS_RUN_CONFIG)
 
+    counting = {"token_usage_parser": get_token_usage_for_openai} if usage is not None else {}
     rows: list[dict[str, float | None]] = [{} for _ in samples]
     with_reference = [i for i, sample in enumerate(samples) if sample.get("reference")]
     for group, group_metrics in (
@@ -154,7 +163,13 @@ def score_samples(samples: list[dict], metrics: Sequence[str] = METRICS) -> list
             run_config=run_config,
             raise_exceptions=True,  # un trabajo fallido aborta la puntuación: no se convierte en NaN silencioso
             show_progress=False,
+            **counting,
         )
+        if usage is not None:
+            tokens = result.total_tokens()
+            usage["input_tokens"] = usage.get("input_tokens", 0) + tokens.input_tokens
+            usage["output_tokens"] = usage.get("output_tokens", 0) + tokens.output_tokens
+            usage["evaluations"] = usage.get("evaluations", 0) + 1
         frame = result.to_pandas()
         for position, index in enumerate(group):
             for metric in group_metrics:
@@ -167,15 +182,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("samples", type=Path, help="JSON con la lista de muestras.")
     parser.add_argument("--out", type=Path, default=None, help="Dónde escribir las puntuaciones (JSON).")
     parser.add_argument("--metrics", nargs="+", default=list(METRICS), choices=METRICS)
+    parser.add_argument(
+        "--usage-out", type=Path, default=None, help="Escribe los tokens que la API reportó al puntuar (JSON)."
+    )
     args = parser.parse_args(argv)
 
     if not has_real_key():
         print("ERROR: hace falta una OPENAI_API_KEY real (el juez de RAGAS es un LLM).", file=sys.stderr)
         return 2
     samples = json.loads(args.samples.read_text(encoding="utf-8"))
-    rows = score_samples(samples, args.metrics)
+    usage: dict | None = {} if args.usage_out else None
+    rows = score_samples(samples, args.metrics, usage)
     payload = [{"id": sample.get("id"), "scores": row} for sample, row in zip(samples, rows, strict=True)]
     text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if args.usage_out:
+        args.usage_out.write_text(
+            json.dumps({"judge_model": JUDGE_MODEL, "samples": len(samples), **usage}, indent=2) + "\n",
+            encoding="utf-8",
+        )
     if args.out:
         args.out.write_text(text, encoding="utf-8")
         print(f"Puntuaciones de {len(payload)} muestras escritas en {args.out}.")

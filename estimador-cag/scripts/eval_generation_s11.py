@@ -19,6 +19,12 @@ levantado (ver `eval_ragas_s11.py`)::
         scripts/eval_generation_s11.py --monitor --sample 3
 
 Si la caída es esperada y aceptada, regenera la línea base con `eval_ragas_s11.py --write-baseline` y versiónala.
+
+`--gate --evidence-dir DIR` (opcional) persiste la evidencia INDIVIDUAL de la ejecución, también si es FAIL:
+`samples.json` (manifiesto, muestras, comprobaciones y fallos), `scores.json` (puntuaciones por consulta, medias y los
+tokens que la API reportó al puntuar) y `verdict.json` (veredicto, tolerancia y línea base usada). Rechaza un directorio
+que ya tenga contenido (antes de gastar) y no cambia el veredicto, los umbrales ni el pipeline. Sin la opción, el
+comportamiento es el de siempre y no se escribe nada.
 """
 
 from __future__ import annotations
@@ -37,7 +43,9 @@ from eval_ragas_s11 import (  # importa antes que `app`: pone la raíz del servi
     METRICS,
     Collected,
     build_estimator,
+    collect_and_fingerprint,
     collect_samples,
+    evaluation_manifest,
     incomplete_scores,
     load_golden,
     mean_scores,
@@ -153,6 +161,52 @@ def run_gate(
     return 1
 
 
+def write_gate_evidence(
+    directory: Path,
+    *,
+    manifest: dict,
+    collected: Collected,
+    rows: list[dict[str, float | None]] | None,
+    baseline: dict[str, float],
+    tolerance: float,
+    usage: dict | None,
+    exit_code: int,
+) -> None:
+    """Persiste la evidencia individual del gate (muestras, puntuaciones por consulta, medias, tokens y veredicto)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "samples.json").write_text(
+        json.dumps(
+            {
+                "manifest": manifest,
+                "samples": collected.samples,
+                "checks": collected.checks,
+                "failures": collected.failures,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    means = mean_scores(rows) if rows else None
+    scores = {
+        "per_query": [{"id": s["id"], "scores": r} for s, r in zip(collected.samples, rows or [], strict=False)],
+        "means": means,
+        "usage": usage or None,  # tokens que la API reportó; no es facturación
+    }
+    (directory / "scores.json").write_text(json.dumps(scores, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    verdict = None
+    if means is not None:
+        result = gate_verdict(means, baseline, collected.dangling_citations, tolerance)
+        verdict = {
+            "passed": result.passed,
+            "failures": result.failures(),
+            "dangling_citations": result.dangling_citations,
+        }
+    payload = {"exit_code": exit_code, "tolerance": tolerance, "baseline": baseline, "verdict": verdict}
+    (directory / "verdict.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def run_monitor(collected: Collected, scorer: Scorer) -> int:
     """Faithfulness y answer relevancy sin referencia; siempre 0 (no bloquea)."""
     if collected.failures:
@@ -173,7 +227,18 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer: Scorer | 
     parser.add_argument("--sample", type=int, default=DEFAULT_MONITOR_SAMPLE, help="Consultas del monitor.")
     parser.add_argument("--seed", type=int, default=11, help="Semilla del muestreo del monitor.")
     parser.add_argument("--no-judge", action="store_true", help="El gate de alucinaciones sin juez (solo ancla).")
+    parser.add_argument(
+        "--evidence-dir", type=Path, default=None, help="Con --gate: persiste muestras, puntuaciones y veredicto."
+    )
     args = parser.parse_args(argv)
+
+    if args.evidence_dir is not None:
+        if not args.gate:
+            print("ERROR: --evidence-dir solo se usa con --gate.", file=sys.stderr)
+            return 2
+        if args.evidence_dir.exists() and any(args.evidence_dir.iterdir()):
+            print(f"ERROR: {args.evidence_dir} ya tiene contenido; no se sobrescribe.", file=sys.stderr)
+            return 2
 
     if scorer is None:
         from score_ragas_s11 import has_real_key
@@ -193,18 +258,62 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer: Scorer | 
         golden = load_golden()
         entries = random.Random(args.seed).sample(golden, k=min(args.sample, len(golden)))
 
+    usage: dict = {}
+    captured: dict[str, list] = {}
+    injected_scorer = scorer is not None  # las pruebas inyectan un puntuador falso
     if scorer is None:
         from score_ragas_s11 import score_samples
 
-        scorer = score_samples
-    collected = asyncio.run(
-        collect_samples(
-            estimator or build_estimator(), entries, use_judge=not args.no_judge, with_reference=args.gate
+        def scorer(samples, metrics):  # noqa: E306 - cierra sobre `usage`: los tokens de ESTA ejecución, sin estado global
+            return score_samples(samples, metrics, usage if args.evidence_dir else None)
+
+    if args.evidence_dir is None:
+        collected = asyncio.run(
+            collect_samples(
+                estimator or build_estimator(), entries, use_judge=not args.no_judge, with_reference=args.gate
+            )
         )
-    )
-    if args.gate:
-        return run_gate(collected, scorer, baseline, tolerance=args.tolerance)
-    return run_monitor(collected, scorer)
+        corpus = None
+    else:  # la evidencia incluye la identidad del corpus, tomada de la base realmente usada
+        session_factory = None
+        if estimator is None:
+            from app.foundation.persistence.database import SessionLocal
+
+            session_factory = SessionLocal
+        used = estimator or build_estimator()
+        collected, corpus = asyncio.run(
+            collect_and_fingerprint(used, entries, use_judge=not args.no_judge, session_factory=session_factory)
+        )
+        base_scorer = scorer
+
+        def scorer(samples, metrics):  # noqa: E306 - recuerda las filas para persistirlas
+            captured["rows"] = base_scorer(samples, metrics)
+            return captured["rows"]
+
+    if not args.gate:
+        return run_monitor(collected, scorer)
+    code = run_gate(collected, scorer, baseline, tolerance=args.tolerance)
+    if args.evidence_dir is not None:
+        from score_ragas_s11 import JUDGE_MODEL
+
+        manifest = evaluation_manifest(
+            used.settings,
+            samples=len(collected.samples),
+            judge_model="fake" if injected_scorer else JUDGE_MODEL,
+            corpus=corpus,
+        )
+        write_gate_evidence(
+            args.evidence_dir,
+            manifest=manifest,
+            collected=collected,
+            rows=captured.get("rows"),
+            baseline=baseline,
+            tolerance=args.tolerance,
+            usage=usage,
+            exit_code=code,
+        )
+        print(f"Evidencia del gate escrita en {args.evidence_dir}.")
+    return code
 
 
 if __name__ == "__main__":

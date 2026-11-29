@@ -34,11 +34,11 @@ Docker desde la raíz (`docker compose -f docker-compose.verify.yml run --rm …
 ## 6. Evaluación de generación
 
 - [x] 6.1 Añadir `ragas` y `datasets` al grupo `dev` (o al servicio aislado si chocan), regenerar `uv.lock` y reconstruir `api-test`; verificar que `api-test -q` sigue en verde
-- [ ] 6.2 Portar `evals/golden_generation_s11.json`, `scripts/eval_ragas_s11.py` y `scripts/score_ragas_s11.py`; verificar la recolección con `--collect-only` contra el stack
+- [x] 6.2 Portar `evals/golden_generation_s11.json`, `scripts/eval_ragas_s11.py` y `scripts/score_ragas_s11.py`; verificar la recolección con `--collect-only` contra el stack
 - [x] 6.3 Portar `scripts/eval_generation_s11.py` (`--gate`/`--monitor`); verificar con tests de umbral y código de salida usando métricas falsas
 - [ ] 6.4 Generar la línea base propia (`evals/ragas_baseline_s11.json` + informe) con claves reales fuera de las pruebas y versionarla
 
 ## 7. Documentación e integración
 
 - [x] 7.1 Documentar citas por línea, *gate*, aumentación, rangos, expansión y RAGAS en `README.md`/`ARCHITECTURE.md`; verificar que los ejemplos documentados responden
-- [ ] 7.2 Ejecutar `api-test`, `api-lint` y `openspec validate --all --strict` en Docker y verificar que todo queda en verde
+- [x] 7.2 Ejecutar `api-test`, `api-lint` y `openspec validate --all --strict` en Docker y verificar que todo queda en verde

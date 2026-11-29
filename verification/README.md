@@ -69,6 +69,10 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
 - `collect-ids` y `score-ids` ejecutan solo las consultas de `EVAL_IDS` (p. ej. `EVAL_IDS=G1,G3`) y puntúan todas sus muestras
   con las cuatro métricas, sin versionar ninguna línea base. Es el procedimiento reproducible de las comparaciones antes/después
   (el selector `--ids` de `eval_ragas_s11.py` rechaza identificadores inexistentes o duplicados y registra la selección en el manifiesto).
+- `gate-evidence` (con `EVAL_TAG`) ejecuta el gate real y persiste en `<RUN>/gate-<tag>/` las muestras, las puntuaciones por consulta, los
+  tokens que reportó la API y el veredicto, también si es FAIL. `score-file` (con `EVAL_SAMPLES` y `EVAL_TAG`) vuelve a puntuar un archivo de
+  muestras del RUN y guarda `scores-<tag>.json` y `usage-<tag>.json`, sin sobrescribir. `estimador-cag/scripts/analyze_stability_s11.py`
+  analiza offline esas evidencias (componentes de varianza y probabilidad conjunta de PASS; evidencia exploratoria).
 - `estimador-cag/scripts/compare_compression_s11.py` compara offline, sin red ni IA, la compresión original y la vigente sobre los
   chunks reales de G1 a G6.
 - Proyecto `verify-s11*`; base `estimator_s11eval` en la red interna `<proyecto>-int`. Solo los procesos que llaman a OpenAI se

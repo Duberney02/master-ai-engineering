@@ -87,6 +87,17 @@ presentarse como un límite de gasto.
 - **WHEN** se puntúa una muestra
 - **THEN** `evaluate` recibe `max_workers=2`, `max_retries=2`, `timeout=120` y `raise_exceptions=true`.
 
+### Requirement: Evidencia individual del gate y tokens observados
+El modo `--gate` SHALL poder persistir, con `--evidence-dir`, las muestras con su manifiesto, las puntuaciones por consulta, las medias, los tokens que la API reportó al puntuar y el veredicto, también cuando el resultado es `FAIL`, sin sobrescribir un directorio con contenido y sin cambiar el veredicto, la tolerancia ni el pipeline. Sin la opción, el comportamiento SHALL ser el anterior. Los tokens SHALL presentarse como tokens reportados por la API y el costo como un cálculo con tarifas, nunca como facturación observada.
+
+#### Scenario: Evidencia de un FAIL
+- **WHEN** el gate falla y se ejecutó con `--evidence-dir`
+- **THEN** el directorio contiene las muestras, las puntuaciones por consulta y un veredicto con `passed=false` y la tolerancia usada.
+
+#### Scenario: Directorio existente
+- **WHEN** `--evidence-dir` apunta a un directorio con contenido
+- **THEN** el gate termina con código 2 antes de recolectar.
+
 ### Requirement: Selección reproducible de consultas
 El evaluador SHALL poder ejecutar solo las consultas indicadas por identificador (`--ids G1,G3`), SHALL rechazar identificadores duplicados, inexistentes o una selección vacía antes de gastar, SHALL ser excluyente con `--limit`, SHALL NOT combinarse con `--write-baseline` y SHALL registrar la selección en `manifest.golden.selected_ids` junto con el hash del golden set original completo. Sin selección, el comportamiento SHALL ser el de la evaluación completa. El procedimiento de verificación versionado SHALL ofrecer los pasos `collect-ids` y `score-ids`.
 

@@ -229,7 +229,11 @@ async def test_a_pipeline_failure_produces_no_sample_and_is_reported():
     assert "sk-secreto" not in json.dumps(collected.failures)  # saneado: solo el tipo del error
 
 
-def test_an_incomplete_collection_exits_non_zero_without_scoring(tmp_path, capsys):
+def test_an_incomplete_collection_exits_non_zero_without_scoring(tmp_path, capsys, monkeypatch):
+    # La línea base real (`evals/`) puede existir: la prueba no debe depender del estado del repositorio.
+    monkeypatch.setattr(collect, "BASELINE_PATH", tmp_path / "base.json")
+    monkeypatch.setattr(collect, "REPORT_PATH", tmp_path / "base.md")
+
     def forbidden(samples, metrics):
         raise AssertionError("no se puntúa una recolección incompleta")
 
@@ -609,6 +613,8 @@ def test_collection_and_corpus_fingerprint_share_one_event_loop(tmp_path, monkey
 @pytest.mark.parametrize("key", ["sk-test-dummy", ""])
 def test_real_scoring_refuses_a_dummy_key_before_spending_on_the_collection(tmp_path, monkeypatch, key, capsys):
     monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setattr(collect, "BASELINE_PATH", tmp_path / "base.json")  # independiente de la línea base real
+    monkeypatch.setattr(collect, "REPORT_PATH", tmp_path / "base.md")
     generator = ScriptedGenerator()
     estimator = build_estimator(generator, FakeRetriever())
     baseline = tmp_path / "b.json"

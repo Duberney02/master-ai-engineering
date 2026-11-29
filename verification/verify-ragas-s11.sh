@@ -5,7 +5,7 @@
 #   MODE=real      PROJECT=verify-s11eval HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # evaluación REAL: cuesta dinero
 #
 # Para gpt-6-luna: EVAL_LLM_MODEL=gpt-6-luna EVAL_SEND_TEMPERATURE=false EVAL_REASONING_EFFORT=none (ver README).
-# Pasos: prepare | ingest | collect-1 | score-1 | collect-ids | score-ids | collect | baseline | gate | selftest-timeout | clean
+# Pasos: prepare | ingest | collect-1 | score-1 | collect-ids | score-ids | gate-evidence | score-file | collect | baseline | gate | selftest-timeout | clean
 # Comparación reproducible de consultas concretas: EVAL_IDS=G1,G3 … collect-ids && … score-ids (misma RUN).
 # Reglas: proyecto Docker `verify-s11*` propio; base de datos propia en una red INTERNA; solo los contenedores que llaman a
 # OpenAI se conectan además a la red con egreso; HEAVY_LOCK en las operaciones pesadas; guardia de EXT4; evidencias por
@@ -229,6 +229,23 @@ json.dump(samples, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False,
   run_script "$TIMEOUT_SECONDS" "${PROJECT}-score1" no "$NET_EGRESS" scripts/score_ragas_s11.py /evidence/samples-1.list.json --out /evidence/scores-1.json
 }
 
+step_gate_evidence() {  # el gate real con la evidencia individual persistida en $RUNDIR/gate-$EVAL_TAG (también si es FAIL)
+  [[ -n "${EVAL_TAG:-}" ]] || { echo "define EVAL_TAG (p. ej. EVAL_TAG=1)" >&2; exit 2; }
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-gateev" no "$NET_EGRESS" scripts/eval_generation_s11.py --gate --evidence-dir "/evidence/gate-$EVAL_TAG"
+}
+
+step_score_file() {  # puntúa un archivo de muestras de $RUNDIR (EVAL_SAMPLES) y guarda puntuaciones y tokens (EVAL_TAG)
+  [[ -n "${EVAL_SAMPLES:-}" && -n "${EVAL_TAG:-}" ]] || { echo "define EVAL_SAMPLES (archivo en el RUN) y EVAL_TAG" >&2; exit 2; }
+  [[ -s "$RUNDIR/$EVAL_SAMPLES" ]] || { echo "falta $RUNDIR/$EVAL_SAMPLES" >&2; exit 2; }
+  python3 -c "
+import json, sys
+data = json.load(open(sys.argv[1], encoding='utf-8'))
+json.dump(data['samples'] if isinstance(data, dict) else data, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+" "$RUNDIR/$EVAL_SAMPLES" "$RUNDIR/$EVAL_TAG.samples.list.json"
+  [[ ! -e "$RUNDIR/scores-$EVAL_TAG.json" ]] || { echo "ya existe scores-$EVAL_TAG.json; no se sobrescribe" >&2; exit 2; }
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-scorefile" no "$NET_EGRESS" scripts/score_ragas_s11.py "/evidence/$EVAL_TAG.samples.list.json" --out "/evidence/scores-$EVAL_TAG.json" --usage-out "/evidence/usage-$EVAL_TAG.json"
+}
+
 step_baseline() {
   if [[ "$MODE" == real ]]; then
     [[ ! -e "$ROOT/estimador-cag/evals/ragas_baseline_s11.json" ]] || { echo "ERROR: ya existe la línea base; no se sobrescribe"; exit 2; }
@@ -252,7 +269,7 @@ step_selftest_timeout() {
 
 step_clean() {
   log "limpieza selectiva (solo recursos con el prefijo $PROJECT)"
-  for name in "$API" "$FAKE" "${PROJECT}-ingest" "${PROJECT}-collect1" "${PROJECT}-score1" "${PROJECT}-collectids" "${PROJECT}-scoreids" "${PROJECT}-collect" "${PROJECT}-baseline" "${PROJECT}-gate" "${PROJECT}-sleeper"; do
+  for name in "$API" "$FAKE" "${PROJECT}-ingest" "${PROJECT}-collect1" "${PROJECT}-score1" "${PROJECT}-collectids" "${PROJECT}-scoreids" "${PROJECT}-gateev" "${PROJECT}-scorefile" "${PROJECT}-collect" "${PROJECT}-baseline" "${PROJECT}-gate" "${PROJECT}-sleeper"; do
     docker rm -f "$name" >/dev/null 2>&1 && echo "contenedor $name eliminado" || true
   done
   docker network disconnect "$NET_INT" "$DB_CONTAINER" >/dev/null 2>&1 || true
@@ -269,6 +286,8 @@ case "$STEP" in
   score-1) step_score_1 ;;
   collect-ids) step_collect_ids ;;
   score-ids) step_score_ids ;;
+  gate-evidence) step_gate_evidence ;;
+  score-file) step_score_file ;;
   collect) step_collect ;;
   baseline) step_baseline ;;
   gate) step_gate ;;

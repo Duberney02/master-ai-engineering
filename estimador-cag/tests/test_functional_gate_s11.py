@@ -9,6 +9,7 @@ import asyncio
 import copy
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -273,10 +274,17 @@ def test_the_review_template_has_the_hash_and_no_decision(tmp_path):
     assert template["verdict_sha256"] == functional.sha256_file(path) and template["decision"] == ""
 
 
-def test_the_shipped_reviews_file_is_valid_and_loading_a_missing_one_is_empty(tmp_path):
-    assert functional.load_reviews(functional.REVIEWS_PATH) == [] or isinstance(
-        functional.load_reviews(functional.REVIEWS_PATH), list
-    )
+def test_the_shipped_reviews_file_is_complete_and_loading_a_missing_one_is_empty(tmp_path):
+    data = json.loads(functional.REVIEWS_PATH.read_text(encoding="utf-8"))
+    reviews = functional.load_reviews(functional.REVIEWS_PATH)
+
+    assert reviews == data["reviews"] and len({r["verdict_sha256"] for r in reviews}) == len(reviews)
+    for review in reviews:
+        assert re.fullmatch(r"[0-9a-f]{64}", review["verdict_sha256"])
+        assert review["decision"] in {"accepted", "rejected"}
+        assert all(str(review[k]).strip() for k in ("reviewer", "date", "rationale", "scope", "evidence"))
+    for documented in data.get("documented_fails", []):  # el FAIL sin `verdict.json` se documenta aparte
+        assert re.fullmatch(r"[0-9a-f]{64}", documented["evidence_sha256"]) and documented["note"].strip()
     assert functional.load_reviews(tmp_path / "no-existe.json") == []
 
 

@@ -40,7 +40,7 @@ Docker desde la raíz (`docker compose -f docker-compose.verify.yml run --rm …
 - [x] 6.5 Implementar el gate cuantitativo determinista (`scripts/eval_functional_s11.py`) y el veredicto por capas; verificar con pruebas offline
 - [x] 6.6 Validar el gate cuantitativo con las evidencias históricas: pasan las cinco recolecciones del código corregido y fallan las dos previas a la corrección de la compresión
 - [x] 6.7 Validar el gate cuantitativo con dos recolecciones reales nuevas (`collect-only`) y registrar el resultado de cada una
-- [ ] 6.8 Registrar la revisión explícita del FAIL semántico de RAGAS en `evals/semantic_reviews_s11.json` (decisión del propietario)
+- [x] 6.8 Registrar la revisión explícita del FAIL semántico de RAGAS en `evals/semantic_reviews_s11.json` (decisión del propietario)
 
 ## 7. Documentación e integración
 

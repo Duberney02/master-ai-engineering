@@ -799,6 +799,14 @@ servicio no los trae, así que `docker compose exec estimador-cag …` no sirve 
 `OPENAI_API_KEY` real, y deben apuntar a una base propia de un proyecto `verify-*`, nunca a la pila operativa. El procedimiento
 aislado está en `verification/verify-ragas-s11.sh` (ver `verification/README.md`).
 
+Evaluación por capas: (1) pruebas offline; (2) `eval_functional_s11.py --samples <recolección>`, un gate cuantitativo
+DETERMINISTA y sin juez (error relativo medio de la estimación ≤ 0,15 con al menos 4 de 6 consultas dentro de ±10 %, recall por
+IDs ≥ 0,95, precisión por IDs ≥ 0,45, sin fallos ni citas colgantes); (3) RAGAS real, obligatoria. Los umbrales son PROVISIONALES
+para el golden set actual. El cálculo es determinista, pero la generación no lo es: dos recolecciones del mismo código pueden dar
+veredictos distintos. Un FAIL del gate de RAGAS (tolerancia 0,05 y código de salida sin cambios) no se convierte en PASS: exige
+una revisión explícita en `evals/semantic_reviews_s11.json`, atada por hash a su `verdict.json`
+(`eval_functional_s11.py --propose-review <verdict.json>` genera la plantilla sin decidir).
+
 Estabilidad del gate: `eval_generation_s11.py --gate --evidence-dir DIR` persiste las muestras, las puntuaciones por consulta, los
 tokens que reportó la API y el veredicto (también si es FAIL), y `analyze_stability_s11.py` estima offline los componentes de
 varianza y la probabilidad conjunta de PASS con código sin cambios (evidencia exploratoria con pocas consultas). No cambia el

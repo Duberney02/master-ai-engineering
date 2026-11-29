@@ -74,12 +74,30 @@ comportamiento con las convenciones de `estimador-cag`.
    resultados `insufficient` o las métricas bajas se valida experimentalmente repitiendo G1 y G3
    (`scripts/compare_compression_s11.py` compara offline la función original con la corregida).
 
+11. **Evaluación por capas (enmienda 2026-11-29).** Un experimento de estabilidad con el mismo código mostró que el gate
+   semántico de RAGAS de una sola ejecución con tolerancia 0,05 falla cuatro de cuatro veces sobre código sin cambios: la
+   probabilidad conjunta de PASS estimada es ≈ 0,31 (≈ 0,01 frente a la línea base real, que fue una muestra favorable) y
+   el juez aporta la mayor parte del ruido (SD por consulta de 0,14 en faithfulness y 0,20 en context_precision). Promediar
+   12 recolecciones con 3 puntuaciones por evaluación costaría ≈ 0,73 USD por lado y modificaría el procedimiento, así que
+   se descartó. Se adopta una evaluación por capas: (1) pruebas offline reproducibles; (2) un gate cuantitativo
+   determinista sin juez (`scripts/eval_functional_s11.py`): D1 sin fallos ni citas colgantes, D2 error relativo medio
+   ≤ 0,15 y ≥ 4/6 dentro de ±10 %, D3 recall por IDs ≥ 0,95 y precisión por IDs ≥ 0,45; (3) RAGAS real, obligatoria, con la
+   tolerancia 0,05 y el código de salida intactos. Los umbrales son PROVISIONALES para el golden set actual (seis
+   consultas ancladas en el corpus, con efecto techo), no estándares de producción, y se eligieron viendo evidencia
+   existente. El cálculo de la capa 2 es determinista; la generación no lo es. Un FAIL semántico exige una revisión
+   explícita atada por hash a su `verdict.json`. Alternativas descartadas: un juez determinista con otro modelo (cambia la
+   decisión 9 y no garantiza estabilidad) y cerrar 6.4 sin detector de regresiones. Criterio de aceptación enmendado de
+   6.4: línea base real generada y versionada con su manifiesto, capa 2 validada con evidencia histórica y dos
+   recolecciones nuevas, y evaluación semántica ejecutada con su resultado registrado; el FAIL semántico se revisa en 6.8.
+
 ## Risks / Trade-offs
 
 - [Coste y latencia del juez] → conmutable en runtime (`hallucination_gate_enabled`) y `use_judge=false` en la etapa.
 - [Compresión que elimina contexto útil sin cifras] → corregido (decisión 10) y conmutable por separado
   (`augmentation_compress`).
 - [Conflictos de `ragas` con el lock] → puntuador aislado (decisión 5).
+- [El gate semántico de RAGAS no distingue regresiones del ruido con seis consultas] → capa 2 determinista bloqueante y
+  revisión explícita de cada FAIL semántico (decisión 11).
 - [Subclase sobre un método privado de langchain-openai] → pruebas de regresión sobre el cuerpo final; se retira al
   actualizar la dependencia si pasa a existir una interfaz pública.
 

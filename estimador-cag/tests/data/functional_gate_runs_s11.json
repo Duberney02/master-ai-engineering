@@ -1,0 +1,717 @@
+{
+ "note": "Resumen mínimo de las recolecciones reales de la Sesión 11 (misma estructura que `--collect-only`, respuestas recortadas al total). Sin claves ni textos del cliente.",
+ "runs": [
+  {
+   "name": "baseline",
+   "source": "evidencia de la Sesión 11 (20261129T193612)",
+   "expected": "PASS",
+   "collected": {
+    "samples": [
+     {
+      "id": "G1",
+      "response": "Total: 60 jornadas"
+     },
+     {
+      "id": "G2",
+      "response": "Total: 57.5 jornadas"
+     },
+     {
+      "id": "G3",
+      "response": "Total: 70 jornadas"
+     },
+     {
+      "id": "G4",
+      "response": "Total: 62.5 jornadas"
+     },
+     {
+      "id": "G5",
+      "response": "Total: 67.5 jornadas"
+     },
+     {
+      "id": "G6",
+      "response": "Total: 75 jornadas"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G1",
+      "confidence": "low",
+      "context_chunk_ids": [
+       4,
+       1,
+       12,
+       10,
+       5,
+       7,
+       6,
+       9,
+       3,
+       2
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G2",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       19,
+       17,
+       26,
+       20,
+       22,
+       27,
+       24,
+       21,
+       18,
+       16
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G3",
+      "confidence": "high",
+      "context_chunk_ids": [
+       32,
+       30,
+       36,
+       35,
+       42,
+       37,
+       40,
+       33,
+       31
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G4",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       45,
+       44,
+       49,
+       50,
+       43
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G5",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       20,
+       21,
+       17,
+       27,
+       16,
+       28,
+       26,
+       29,
+       22,
+       23
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G6",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       12,
+       10,
+       3,
+       4,
+       11,
+       9
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  },
+  {
+   "name": "collect-6.2",
+   "source": "evidencia de la Sesión 11 (20261129T193612)",
+   "expected": "PASS",
+   "collected": {
+    "samples": [
+     {
+      "id": "G1",
+      "response": "Total: 60 jornadas"
+     },
+     {
+      "id": "G2",
+      "response": "Total: 57.5 jornadas"
+     },
+     {
+      "id": "G3",
+      "response": "Total: 70 jornadas"
+     },
+     {
+      "id": "G4",
+      "response": "Total: 87.5 jornadas"
+     },
+     {
+      "id": "G5",
+      "response": "Total: 67.5 jornadas"
+     },
+     {
+      "id": "G6",
+      "response": "Total: 92.5 jornadas"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G1",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       4,
+       1,
+       12,
+       10,
+       5,
+       7,
+       6,
+       9,
+       3,
+       2
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G2",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       19,
+       16,
+       21,
+       26,
+       24,
+       27,
+       22,
+       20,
+       18,
+       17
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G3",
+      "confidence": "high",
+      "context_chunk_ids": [
+       32,
+       33,
+       36,
+       35,
+       40,
+       37,
+       30,
+       31
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G4",
+      "confidence": "low",
+      "context_chunk_ids": [
+       45,
+       44,
+       49,
+       50,
+       43
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G5",
+      "confidence": "high",
+      "context_chunk_ids": [
+       21,
+       22,
+       16,
+       29,
+       19,
+       26,
+       18,
+       17,
+       23,
+       20
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G6",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       12,
+       10,
+       3,
+       2,
+       1,
+       4,
+       11,
+       9
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  },
+  {
+   "name": "gate-1",
+   "source": "evidencia de la Sesión 11 (20261129T202352)",
+   "expected": "PASS",
+   "collected": {
+    "samples": [
+     {
+      "id": "G1",
+      "response": "Total: 60 jornadas"
+     },
+     {
+      "id": "G2",
+      "response": "Total: 57.5 jornadas"
+     },
+     {
+      "id": "G3",
+      "response": "Total: 70 jornadas"
+     },
+     {
+      "id": "G4",
+      "response": "Total: 62.5 jornadas"
+     },
+     {
+      "id": "G5",
+      "response": "Total: 67.5 jornadas"
+     },
+     {
+      "id": "G6",
+      "response": "Total: 100 jornadas"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G1",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       4,
+       1,
+       12,
+       10,
+       5,
+       7,
+       6,
+       9,
+       3,
+       2
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G2",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       19,
+       16,
+       21,
+       22,
+       27,
+       24,
+       26,
+       20,
+       18,
+       17
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G3",
+      "confidence": "high",
+      "context_chunk_ids": [
+       32,
+       33,
+       36,
+       40,
+       42,
+       35,
+       37,
+       30,
+       31
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G4",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       45,
+       43,
+       52,
+       51,
+       46,
+       48,
+       49,
+       50,
+       44
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G5",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       21,
+       22,
+       16,
+       29,
+       19,
+       26,
+       18,
+       17,
+       23,
+       20
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G6",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       12,
+       10,
+       3,
+       4,
+       11,
+       9
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  },
+  {
+   "name": "gate-2",
+   "source": "evidencia de la Sesión 11 (20261129T202352)",
+   "expected": "PASS",
+   "collected": {
+    "samples": [
+     {
+      "id": "G1",
+      "response": "Total: 60 jornadas"
+     },
+     {
+      "id": "G2",
+      "response": "Total: 57.5 jornadas"
+     },
+     {
+      "id": "G3",
+      "response": "Total: 70 jornadas"
+     },
+     {
+      "id": "G4",
+      "response": "Total: 87.5 jornadas"
+     },
+     {
+      "id": "G5",
+      "response": "Total: 67.5 jornadas"
+     },
+     {
+      "id": "G6",
+      "response": "Total: 75 jornadas"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G1",
+      "confidence": "low",
+      "context_chunk_ids": [
+       4,
+       1,
+       12,
+       10,
+       5,
+       7,
+       6,
+       9,
+       3,
+       2
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G2",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       19,
+       16,
+       26,
+       20,
+       24,
+       22,
+       21,
+       27,
+       18,
+       17
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G3",
+      "confidence": "high",
+      "context_chunk_ids": [
+       32,
+       33,
+       36,
+       40,
+       42,
+       35,
+       37,
+       30,
+       31
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G4",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       45,
+       44,
+       49,
+       50,
+       43
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G5",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       20,
+       21,
+       17,
+       27,
+       26,
+       16,
+       29,
+       22,
+       23
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G6",
+      "confidence": "high",
+      "context_chunk_ids": [
+       12,
+       10,
+       3,
+       2,
+       1,
+       4,
+       11,
+       9
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  },
+  {
+   "name": "gate-3",
+   "source": "evidencia de la Sesión 11 (20261129T202352)",
+   "expected": "PASS",
+   "collected": {
+    "samples": [
+     {
+      "id": "G1",
+      "response": "Total: 60 jornadas"
+     },
+     {
+      "id": "G2",
+      "response": "Total: 57.5 jornadas"
+     },
+     {
+      "id": "G3",
+      "response": "Total: 70 jornadas"
+     },
+     {
+      "id": "G4",
+      "response": "Total: 87.5 jornadas"
+     },
+     {
+      "id": "G5",
+      "response": "Total: 67.5 jornadas"
+     },
+     {
+      "id": "G6",
+      "response": "Total: 75 jornadas"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G1",
+      "confidence": "low",
+      "context_chunk_ids": [
+       4,
+       1,
+       12,
+       10,
+       6,
+       7,
+       5,
+       9,
+       3,
+       2
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G2",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       19,
+       16,
+       26,
+       20,
+       24,
+       22,
+       21,
+       27,
+       18,
+       17
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G3",
+      "confidence": "high",
+      "context_chunk_ids": [
+       32,
+       30,
+       36,
+       40,
+       37,
+       35,
+       33,
+       31
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G4",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       45,
+       44,
+       49,
+       50,
+       43
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G5",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       21,
+       22,
+       16,
+       29,
+       19,
+       26,
+       18,
+       17,
+       23,
+       20
+      ],
+      "dangling_citations": []
+     },
+     {
+      "id": "G6",
+      "confidence": "medium",
+      "context_chunk_ids": [
+       12,
+       10,
+       3,
+       2,
+       1,
+       4,
+       11,
+       9
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  },
+  {
+   "name": "pre-fix-G1",
+   "source": "evidencia de la Sesión 11 (20261128T221912)",
+   "expected": "FAIL",
+   "collected": {
+    "samples": [
+     {
+      "id": "G1",
+      "response": "Contexto insuficiente: Faltan estimaciones con evidencia par"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G1",
+      "confidence": "insufficient",
+      "context_chunk_ids": [
+       4,
+       1,
+       12,
+       10,
+       6,
+       7,
+       5,
+       9,
+       3,
+       2
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  },
+  {
+   "name": "pre-fix-G3",
+   "source": "evidencia de la Sesión 11 (20261128T222740)",
+   "expected": "FAIL",
+   "collected": {
+    "samples": [
+     {
+      "id": "G3",
+      "response": "Total: 111.25 jornadas"
+     }
+    ],
+    "checks": [
+     {
+      "id": "G3",
+      "confidence": "low",
+      "context_chunk_ids": [
+       32,
+       31,
+       36,
+       40,
+       42,
+       35,
+       37,
+       30,
+       33
+      ],
+      "dangling_citations": []
+     }
+    ],
+    "failures": []
+   }
+  }
+ ]
+}

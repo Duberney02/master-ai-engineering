@@ -69,6 +69,8 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
 - `collect-ids` y `score-ids` ejecutan solo las consultas de `EVAL_IDS` (p. ej. `EVAL_IDS=G1,G3`) y puntúan todas sus muestras
   con las cuatro métricas, sin versionar ninguna línea base. Es el procedimiento reproducible de las comparaciones antes/después
   (el selector `--ids` de `eval_ragas_s11.py` rechaza identificadores inexistentes o duplicados y registra la selección en el manifiesto).
+- `functional` (con `EVAL_SAMPLES`, por defecto `samples.json`) aplica OFFLINE el gate cuantitativo determinista a una recolección del
+  RUN (sin red ni claves). Recolectar con `collect` y evaluar con `functional`; cada recolección tiene su propio RUN.
 - `gate-evidence` (con `EVAL_TAG`) ejecuta el gate real y persiste en `<RUN>/gate-<tag>/` las muestras, las puntuaciones por consulta, los
   tokens que reportó la API y el veredicto, también si es FAIL. `score-file` (con `EVAL_SAMPLES` y `EVAL_TAG`) vuelve a puntuar un archivo de
   muestras del RUN y guarda `scores-<tag>.json` y `usage-<tag>.json`, sin sobrescribir. `estimador-cag/scripts/analyze_stability_s11.py`

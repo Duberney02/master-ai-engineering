@@ -159,6 +159,7 @@ async def collect_one(estimator, entry: dict, *, use_judge: bool, with_reference
         "coherence_repaired": run.coherence_repaired,
         "retrieved_chunk_ids": [chunk.id for chunk in run.retrieved_chunks],
         "context_chunk_ids": [chunk.id for chunk in kept],
+        "context_budget_ids": [chunk.budget_id for chunk in kept],  # presupuesto de origen: lo usa el gate cuantitativo
         "gate_applied": gate is not None,
         "degraded_lines": None if gate is None else gate.totals.degraded,
         "gate_totals": None if gate is None else gate.totals.model_dump(),

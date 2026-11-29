@@ -87,6 +87,51 @@ presentarse como un límite de gasto.
 - **WHEN** se puntúa una muestra
 - **THEN** `evaluate` recibe `max_workers=2`, `max_retries=2`, `timeout=120` y `raise_exceptions=true`.
 
+### Requirement: Evaluación por capas
+La evaluación de la generación SHALL organizarse en tres capas con responsabilidades distintas: (1) regresión funcional reproducible, las pruebas offline; (2) un gate cuantitativo determinista sin juez LLM sobre las muestras reales del pipeline; (3) la evaluación semántica de RAGAS con juez real. El cálculo de la capa 2 SHALL ser determinista (las mismas muestras dan el mismo veredicto), mientras que la generación no lo es: dos recolecciones del mismo código pueden dar veredictos distintos y cada una se evalúa por separado. Los umbrales de la capa 2 SHALL documentarse como provisionales para el golden set actual y no como estándares de producción. El veredicto por capas SHALL ser `PASS` solo si toda recolección supera la capa 2 y todo `FAIL` de la capa 3 tiene una revisión explícita aceptada.
+
+#### Scenario: Cálculo determinista
+- **WHEN** se evalúa dos veces la misma recolección con la capa 2
+- **THEN** el veredicto y el informe son idénticos.
+
+#### Scenario: Generación no determinista
+- **WHEN** dos recolecciones del mismo código dan resultados distintos
+- **THEN** cada una recibe su propio veredicto y ninguna se promedia ni se descarta.
+
+### Requirement: Gate cuantitativo determinista
+El gate cuantitativo SHALL evaluar una recolección sin llamar a ningún proveedor y SHALL fallar (código de salida 1) si ocurre cualquiera de: algún fallo del pipeline, alguna cita colgante o ninguna muestra (D1); un error relativo medio de la estimación en jornadas frente a la referencia superior a 0,15, o menos de dos tercios de las consultas (4 de 6) dentro de ±10 %, contando una abstención como error 1,0 (D2); un recall por IDs inferior a 0,95 o una precisión por IDs inferior a 0,45, calculados sobre los chunks que el modelo recibió y sobre los presupuestos relevantes del golden set (D3). Los límites SHALL ser inclusivos (un valor exactamente igual al umbral es admisible, sin que el ruido de coma flotante cambie el resultado). El registro de cada consulta SHALL incluir el presupuesto de origen de cada chunk usado; la evidencia histórica sin ese campo SHALL resolverse por el orden de ingesta del corpus.
+
+#### Scenario: Recolección conforme
+- **WHEN** las estimaciones coinciden con la referencia y los contextos son los de los presupuestos relevantes
+- **THEN** el veredicto es `PASS`.
+
+#### Scenario: Frontera del error medio
+- **WHEN** el error relativo medio es exactamente 0,15
+- **THEN** el criterio D2 se cumple, y con 0,1533 no.
+
+#### Scenario: Abstención
+- **WHEN** una consulta termina en `insufficient`
+- **THEN** cuenta como error 1,0 y se informa como abstención.
+
+#### Scenario: Validación histórica
+- **WHEN** se evalúan las cinco recolecciones del código corregido y las dos previas a la corrección de la compresión
+- **THEN** las cinco pasan y las dos fallan.
+
+### Requirement: Revisión explícita del FAIL semántico
+Todo `FAIL` del gate de RAGAS SHALL requerir una revisión explícita registrada en `evals/semantic_reviews_s11.json`, con `verdict_sha256` (el hash del `verdict.json` revisado), `decision` (`accepted` o `rejected`), `reviewer`, `date` y `rationale`. Una revisión SHALL aplicarse únicamente al archivo cuyo hash declara. Sin revisión, con una revisión incompleta o rechazada, o si el archivo cambió después, el veredicto por capas SHALL ser `FAIL`.
+
+#### Scenario: FAIL sin revisión
+- **WHEN** el gate de RAGAS falló y no existe una revisión atada a su `verdict.json`
+- **THEN** el veredicto por capas es `FAIL`, con el motivo «FAIL sin revisión explícita».
+
+#### Scenario: Revisión aceptada
+- **WHEN** existe una revisión completa con `decision=accepted` atada al hash del `verdict.json`
+- **THEN** ese `FAIL` no bloquea el veredicto por capas y queda registrado como revisado.
+
+#### Scenario: Archivo modificado después de la revisión
+- **WHEN** el `verdict.json` cambia tras la revisión
+- **THEN** el hash ya no coincide y la revisión no se aplica.
+
 ### Requirement: Evidencia individual del gate y tokens observados
 El modo `--gate` SHALL poder persistir, con `--evidence-dir`, las muestras con su manifiesto, las puntuaciones por consulta, las medias, los tokens que la API reportó al puntuar y el veredicto, también cuando el resultado es `FAIL`, sin sobrescribir un directorio con contenido y sin cambiar el veredicto, la tolerancia ni el pipeline. Sin la opción, el comportamiento SHALL ser el anterior. Los tokens SHALL presentarse como tokens reportados por la API y el costo como un cálculo con tarifas, nunca como facturación observada.
 
@@ -144,7 +189,7 @@ La línea base SHALL calcular `faithfulness`, `answer_relevancy`, `context_preci
 - **THEN** se escriben el JSON y el informe con las cuatro medias y las comprobaciones.
 
 ### Requirement: Gate de regresión
-El modo `--gate` SHALL puntuar el golden set y salir con código distinto de cero si alguna métrica cae más de 0,05 por debajo de la línea base, si una métrica no pudo calcularse o si aparece alguna cita colgante, e imprimir `PASS` o `FAIL` con el motivo. Una caída exactamente igual a 0,05 SHALL ser admisible y una mejora nunca SHALL ser regresión. Sin línea base SHALL salir con código 2 y un aviso en stderr. El gate SHALL recolectar y puntuar por su cuenta, sin reutilizar las muestras de la línea base.
+El modo `--gate` SHALL puntuar el golden set y salir con código distinto de cero si alguna métrica cae más de 0,05 por debajo de la línea base, si una métrica no pudo calcularse o si aparece alguna cita colgante, e imprimir `PASS` o `FAIL` con el motivo. Una caída exactamente igual a 0,05 SHALL ser admisible y una mejora nunca SHALL ser regresión. Sin línea base SHALL salir con código 2 y un aviso en stderr. El gate SHALL recolectar y puntuar por su cuenta, sin reutilizar las muestras de la línea base. **Enmienda 2026-11-29:** el gate de RAGAS SHALL seguir siendo la evaluación semántica obligatoria, con su tolerancia de 0,05 y su código de salida sin cambios; un resultado `FAIL` SHALL NOT convertirse automáticamente en `PASS` ni ignorarse y SHALL requerir la revisión explícita definida en «Revisión explícita del FAIL semántico».
 
 #### Scenario: Caída superior a la tolerancia
 - **WHEN** una métrica cae 0,06 respecto a la línea base

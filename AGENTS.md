@@ -62,8 +62,8 @@ En Go, solo `internal/estimatorai` habla por HTTP con la API de IA y centraliza 
 
 ## Convenciones técnicas y pruebas
 
-- Formatting tools must only target files created or intentionally modified within the current task. Repository-wide formatting is prohibited unless explicitly authorized by the owner.
-- Academic session scope must be limited to the original exercise requirements and explicitly approved integration adaptations. Additional improvements must be tracked as independent features and must not automatically become session completion blockers.
+- Limita las herramientas de formato a los archivos creados o modificados intencionadamente en la tarea en curso. Queda prohibido formatear todo el repositorio sin autorización expresa del propietario.
+- Limita el alcance de una sesión académica a los requisitos del ejercicio original y a las adaptaciones de integración aprobadas expresamente. Registra las mejoras adicionales como features independientes; no deben convertirse automáticamente en bloqueos para completar la sesión.
 - Usa atributos en minúsculas en `Settings` (pydantic-settings) y variables de entorno en mayúsculas.
 - Usa SDK asíncronos (OpenAI, Anthropic, Redis, SQLAlchemy async). Evita bloquear el event loop.
 - Preserva contratos aditivos. Mantén las rutas y la forma del JSON existentes que consumen Go (y, a través de él, React).

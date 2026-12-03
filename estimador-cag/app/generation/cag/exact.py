@@ -27,6 +27,10 @@ class CachedEstimation(BaseModel):
     result: EstimationResult
     model: str = ""
     provider: str = ""
+    # Adaptive entries only (empty for the CAG path): the strategy that produced it and the model that executed it
+    # (`model` then carries the adaptive cache namespace tag, so entries of different configurations never mix).
+    strategy: str = ""
+    executed_model: str = ""
 
     @classmethod
     def parse(cls, raw: object) -> "CachedEstimation | None":
@@ -35,5 +39,6 @@ class CachedEstimation(BaseModel):
         except ValidationError:
             logger.warning("cache_payload_invalid")
             return None
+
 
 __all__ = ["CachedEstimation", "EstimationCache", "make_key", "make_result_key"]

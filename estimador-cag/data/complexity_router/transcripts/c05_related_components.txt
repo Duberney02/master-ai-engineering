@@ -1,0 +1,13 @@
+Reunión de descubrimiento — Proyecto "Servicio de identidad"
+Cliente: Raúl Ibáñez (CTO, Seguros Meridiano)
+Consultor: equipo de estimación
+
+[00:00:15] Raúl: Necesitamos un servicio de identidad para nuestra plataforma. Es un único servicio, pero con varias funciones que van juntas.
+
+[00:00:50] Raúl: Registro e inicio de sesión con usuario y contraseña, recuperación de contraseña por correo, renovación de tokens, cierre de sesión en todos los dispositivos y bloqueo de cuentas tras intentos fallidos. Y límites de uso por cliente.
+
+[00:02:30] Consultor: ¿Todo eso se despliega y se mantiene como una sola pieza?
+
+[00:02:36] Raúl: Sí, un único servicio, un único equipo, un único repositorio. Las funciones comparten el modelo de usuarios y la base de datos. No son proyectos distintos, son partes del mismo.
+
+[00:03:20] Raúl: Tecnología: Kotlin con Spring y PostgreSQL. Queremos una estimación global del servicio de identidad.

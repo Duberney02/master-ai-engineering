@@ -62,6 +62,8 @@ En Go, solo `internal/estimatorai` habla por HTTP con la API de IA y centraliza 
 
 ## Convenciones técnicas y pruebas
 
+- Formatting tools must only target files created or intentionally modified within the current task. Repository-wide formatting is prohibited unless explicitly authorized by the owner.
+- Academic session scope must be limited to the original exercise requirements and explicitly approved integration adaptations. Additional improvements must be tracked as independent features and must not automatically become session completion blockers.
 - Usa atributos en minúsculas en `Settings` (pydantic-settings) y variables de entorno en mayúsculas.
 - Usa SDK asíncronos (OpenAI, Anthropic, Redis, SQLAlchemy async). Evita bloquear el event loop.
 - Preserva contratos aditivos. Mantén las rutas y la forma del JSON existentes que consumen Go (y, a través de él, React).
@@ -101,3 +103,14 @@ El Compose raíz levanta la pila de integración: solo React/Nginx publica `127.
 - Tras validar y respaldar el trabajo, retira snapshots, logs y recursos temporales, y comprueba que no quedan residuos antes de cerrar la funcionalidad.
 - Carga los secretos desde el entorno o archivos locales excluidos, como `.env`. Revisa que las configuraciones versionadas incluyan solo información compartida y que las credenciales de IA lleguen exclusivamente a `estimador-cag`.
 - Verifica la rama y el estado de Git antes de editar. Trabaja en la rama indicada para la tarea, con `master` como base habitual, y preserva los cambios ajenos. Revisa el diff y el resultado de las verificaciones antes de preparar un commit. Agrega archivos, crea commits o publica cambios cuando la tarea lo autorice.
+
+## Política de desarrollo y ciclo de vida de las sesiones
+
+Esta política es obligatoria para todo feature nuevo y se mantiene aquí como única fuente canónica.
+
+1. **Punto de partida**: cada feature nuevo parte de `master` actualizado desde `origin/master`. No se inicia ninguna funcionalidad desde la rama de una sesión anterior.
+2. **Antes de crear una rama**: ejecuta `git status` y confirma que el árbol está limpio o que los cambios pendientes son del propietario y se conservan. Actualiza con `git fetch origin` y `git pull --ff-only` sobre `master`. Si el fast-forward no es posible, detente e informa.
+3. **Cierre de una sesión**: una sesión solo está completa cuando dispone de pruebas, evidencias de verificación, validación estricta de OpenSpec (`openspec validate --all --strict`), sincronización de las especificaciones y archivado del cambio.
+4. **Integración**: publica la rama de trabajo, crea un Pull Request hacia `master`, verifica la revisión y la CI, y fusiona solo con la autorización del propietario.
+5. **Después del merge**: confirma la integración y actualiza `master` (`git pull --ff-only`) antes de iniciar la siguiente funcionalidad.
+6. **Prohibido**: `git reset --hard` u otro reset destructivo, `git push --force` (incluido `--force-with-lease` sin autorización expresa) y sobrescribir cambios ajenos.

@@ -1,0 +1,13 @@
+Reunión de descubrimiento — Proyecto "Plataforma de datos clínicos"
+Cliente: Dra. Inés Vallejo (Directora Médica, Clínica Aurora)
+Consultor: equipo de estimación
+
+[00:00:18] Inés: Queremos una única plataforma de datos clínicos para la clínica. Para nosotros es un solo proyecto con un solo presupuesto.
+
+[00:01:00] Inés: Dentro hay tres capas que no se parecen en nada. Una es la interoperabilidad con los hospitales del grupo mediante mensajes HL7 y recursos FHIR. Otra es un modelo de aprendizaje automático que predice reingresos con los datos históricos de pacientes. La tercera son alertas en tiempo real para el personal de enfermería cuando las constantes de un paciente se desvían.
+
+[00:03:10] Consultor: ¿Quién las construye?
+
+[00:03:15] Inés: Un único equipo mixto, pero cada capa necesita perfiles y experiencia muy distintos. Cuando pidáis referencias de otros proyectos, no sirve comparar la mensajería HL7 con un modelo predictivo ni con un sistema de alertas.
+
+[00:04:30] Consultor: Anotado: una plataforma, con tres capas técnicas de naturaleza muy diferente.

@@ -5,7 +5,8 @@ Solo lo importan `app/api/`, `app/main.py`, los scripts y las pruebas; ninguna c
 Las pruebas sustituyen cualquiera de estas fábricas con `app.dependency_overrides`.
 """
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from functools import lru_cache
 
 from fastapi import Depends
@@ -15,13 +16,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import config
 from app.config import get_settings
 from app.domain.acb import ActorCriticBoss
+from app.domain.adaptive_estimation import AdaptiveEstimationConductor
+from app.domain.budget_search import BudgetReferenceSearcher
 from app.domain.history import EstimationHistory
 from app.domain.pipeline import EstimationPipeline
 from app.domain.session_estimation import SessionEstimationService
+from app.foundation.llm.responses import ResponsesClient
 from app.foundation.llm.runtime_config import RuntimeModelConfig, RuntimeRetrievalConfig, effective_settings
 from app.foundation.llm.service import generate_from_messages
 from app.foundation.persistence.database import SessionLocal, get_session
+from app.generation.agentic.complexity_router import ComplexityRouter
 from app.generation.agentic.critic import CriticService
+from app.generation.agentic.estimation_agent import EstimationAgent, StatefulAuthorization
 from app.generation.conversation.sessions import SessionStore
 from app.generation.rag.chunking.base import Chunker
 from app.generation.rag.chunking.registry import build_chunkers
@@ -81,12 +87,12 @@ def build_pseudonymizer(session: AsyncSession):
 
 def get_pipeline() -> EstimationPipeline:
     """Pipeline de estimación (caché, LLM, validación)."""
-    return EstimationPipeline(get_settings())
+    return EstimationPipeline(get_settings(), adaptive=get_adaptive_conductor())
 
 
 def get_session_estimation_service() -> SessionEstimationService:
     """Servicio de estimación conversacional (memoria, audiencia, metadatos)."""
-    return SessionEstimationService(get_settings())
+    return SessionEstimationService(get_settings(), adaptive=get_adaptive_conductor())
 
 
 def get_actor_critic_boss(
@@ -267,6 +273,58 @@ def get_task_hours_estimator(
     """Horas por tarea (Sesión 10): recuperador sobre `historical_task` y parámetros de runtime."""
     return TaskHoursEstimator(
         get_settings(), retriever, runtime_retrieval=runtime_retrieval, generate=generate_from_messages
+    )
+
+
+def get_budget_reference_searcher(
+    retriever: ChunkRetriever = Depends(get_chunk_retriever),
+    runtime_retrieval: RuntimeRetrievalConfig = Depends(get_runtime_retrieval_config),
+) -> BudgetReferenceSearcher:
+    """`search_budgets` del agente (Sesión 12): el mismo recuperador y los parámetros de runtime del RAG."""
+    return BudgetReferenceSearcher(get_settings(), retriever, runtime_retrieval=runtime_retrieval)
+
+
+def get_complexity_router() -> ComplexityRouter:
+    """Router de complejidad (Sesión 12): modelo configurado y el generador con caché, reintentos y costes."""
+    return ComplexityRouter(get_settings(), generate_from_messages)
+
+
+def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
+    """Conductor adaptativo (Sesión 12); `None` con `ADAPTIVE_ESTIMATION_ENABLED` apagado (comportamiento histórico).
+
+    La autorización stateful sale SOLO de la configuración del servidor: nunca de la transcripción, del clasificador,
+    del agente ni de parámetros de la solicitud. Se construye sin `Depends` para que las rutas que no usan RAG no
+    resuelvan dependencias de recuperación con el interruptor apagado."""
+    settings = get_settings()
+    if not settings.adaptive_estimation_enabled:
+        return None
+    retriever = get_chunk_retriever(get_rag_session_factory(), get_rag_embedder(), get_reranker())
+    idempotency = get_idempotency_store()
+    runtime = get_runtime_retrieval_config()
+
+    def rag_factory(generate):
+        return GroundedEstimator(settings, retriever, idempotency, generate=generate, runtime_retrieval=runtime)
+
+    @asynccontextmanager
+    async def agent_session() -> AsyncIterator[EstimationAgent]:
+        async with ResponsesClient(settings) as client:
+            yield EstimationAgent(
+                settings, client, BudgetReferenceSearcher(settings, retriever, runtime_retrieval=runtime)
+            )
+
+    authorization = None
+    if settings.adaptive_stateful_data_context and settings.adaptive_stateful_authorization_reference:
+        authorization = StatefulAuthorization(
+            settings.adaptive_stateful_data_context, settings.adaptive_stateful_authorization_reference
+        )
+    return AdaptiveEstimationConductor(
+        settings,
+        router=get_complexity_router(),
+        rag_factory=rag_factory,
+        agent_session=agent_session,
+        generate=generate_from_messages,
+        idempotency=idempotency,
+        authorization=authorization,
     )
 
 

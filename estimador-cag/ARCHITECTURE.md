@@ -175,6 +175,24 @@ Las tres tablas de chunks tienen HNSW halfvec (migración `0006` para las dos nu
 `alembic check` no sabe comparar índices de expresión: los cuatro viven solo en las migraciones y se excluyen en
 `alembic/env.py::MIGRATION_ONLY_INDEXES`.
 
+## 5b. Estimación adaptativa y agente (Sesión 12)
+
+```
+adaptive_estimation (domain/)   idempotencia → elegibilidad → ComplexityRouter (clasificador + regla determinista)
+  ├─ strategy=rag    → GroundedEstimator (S9–S11, intacto)
+  └─ strategy=agent  → EstimationAgent (generation/agentic/): Responses API, bucle manual, ToolDispatcher
+                         ├─ search_budgets      → retriever híbrido + reranking (adaptador, con validación de sectores)
+                         └─ calculate_estimate  → determinista sobre el ledger de referencias de la ejecución
+                       → assemble_estimate (recálculo, alcance del manifiesto) → estimate_projection (EUR y semanas)
+```
+
+Apagado por defecto (`ADAPTIVE_ESTIMATION_ENABLED=false`): sin activarlo rige el camino CAG anterior. Las estimaciones incompletas
+(componentes `unbudgeted`) se proyectan con la abstención vigente. `foundation/llm/responses.py` y `pricing.py` son las primitivas
+compartidas; `foundation/llm/campaign.py` es el guardián económico de las ejecuciones reales (autorización local, ledger por actividad).
+Estado de validación: contratos y flujos verificados **offline**; **real** solo el agente aislado (simple y compleja), el router y la sonda
+estructurada. Sin validación real extremo a extremo ni evaluación semántica general (ver `ROADMAP.md`).
+
+
 ## 6. ¿Dónde va mi código nuevo?
 
 | Si añades… | Va en… |

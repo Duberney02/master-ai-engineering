@@ -1,0 +1,13 @@
+Reunión de descubrimiento — Proyecto "CRM de clientes"
+Cliente: Paula Reig (Directora Comercial, Textiles Levante)
+Consultor: equipo de estimación
+
+[00:00:20] Paula: Queremos un CRM web para nuestro equipo comercial: fichas de cliente, oportunidades, tareas y un historial de interacciones.
+
+[00:01:30] Paula: Se tiene que conectar con nuestra pasarela de pagos para ver el estado de las facturas del cliente, y con el proveedor de correo para enviar y registrar los emails desde la ficha. También con el servicio de inicio de sesión único de la empresa.
+
+[00:03:00] Consultor: ¿Esas conexiones son proyectos aparte?
+
+[00:03:06] Paula: No, son solo conectores del propio CRM. El CRM es el proyecto; las conexiones son llamadas a sus APIs desde dentro.
+
+[00:04:00] Paula: El equipo hace Python y Django con PostgreSQL. Necesito una estimación del CRM completo.

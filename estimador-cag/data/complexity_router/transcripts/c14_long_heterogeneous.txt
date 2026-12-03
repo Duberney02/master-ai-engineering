@@ -1,0 +1,21 @@
+Reunión de descubrimiento — Proyecto "Plataforma integral AgroSur"
+Cliente: Lucía Montes (Directora General) y Andrés Pardo (Responsable de Sistemas), Cooperativa AgroSur
+Consultor: equipo de estimación
+
+[00:00:10] Lucía: Somos una cooperativa agrícola con tres mil socios. Queremos modernizar casi todo lo digital. Os aviso: son varias piezas grandes y distintas, con proveedores y ritmos distintos.
+
+[00:01:00] Andrés: La primera es el portal de socios: alta, consulta de entregas de producto, liquidaciones, documentos y notificaciones. Hoy lo hacen por teléfono y papel. Tiene que ser web y accesible, con autenticación de socios y un área de administración para el personal.
+
+[00:03:30] Andrés: La segunda es la integración con nuestro ERP, que es Microsoft Dynamics. Hay que sincronizar liquidaciones, albaranes y el maestro de socios en ambos sentidos, con colas, reintentos y conciliación diaria. Es una integración con un sistema externo que no controlamos.
+
+[00:06:20] Lucía: La tercera es una aplicación móvil para los técnicos de campo: registran visitas a fincas, toman fotos de cultivos, geolocalizan parcelas y funcionan sin cobertura, con sincronización después.
+
+[00:09:10] Andrés: La cuarta es un sistema de sensores: instalamos estaciones meteorológicas y de humedad del suelo en las parcelas. Necesitamos ingesta de telemetría de miles de dispositivos, almacenamiento de series temporales y alertas de helada o riego.
+
+[00:12:40] Lucía: Y la quinta, un panel de analítica para la dirección, con rendimientos por campaña, costes por hectárea y previsiones. Alimentado por todo lo anterior, pero es un producto distinto con otros usuarios.
+
+[00:15:00] Consultor: ¿Prioridades?
+
+[00:15:06] Andrés: Portal e integración con el ERP primero. Móvil y sensores después, y la analítica al final. Pero todo entra en la estimación.
+
+[00:17:20] Lucía: Tecnología: en casa somos de .NET, pero abiertos a lo que recomendéis para móvil y sensores. Queremos una estimación por cada pieza y el total para el consejo.

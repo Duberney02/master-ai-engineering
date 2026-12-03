@@ -4,6 +4,7 @@
 #   verification/verify-e2e.sh flows          # REST, SSE, sesiones, adjuntos, historial, errores, límites y autorización
 #   verification/verify-e2e.sh backend-down   # Python detenido: errores saneados desde React → Go
 #   verification/verify-e2e.sh cancellation   # barreras deterministas: REST y SSE hasta Python, filas y reintentos
+#   verification/verify-e2e.sh adaptive       # estimación adaptativa (Sesión 12) con `tests/adaptive_fixture.py` + su control negativo
 #   verification/verify-e2e.sh clean          # down -v SOLO del proyecto
 # Variables: PROJECT (verify-<nombre>), HEAVY_LOCK. Requiere verification/prepare.sh. Evidencias en .verification/evidence/<PROJECT>/.
 set -euo pipefail
@@ -28,6 +29,12 @@ case "${1:-}" in
     E2E_IA_URL=http://ia-fixture:8000 "${C[@]}" up -d --wait --no-deps --force-recreate estimator-web
     "${C[@]}" restart estimator-web-react >/dev/null; wait_healthy estimator-web-react
     E2E_IA_URL=http://ia-fixture:8000 driver cancellation; guard ;;
-  clean) "${C[@]}" --profile e2e-fixture --profile probes down -v --remove-orphans ;;
-  *) echo "uso: $0 {stack|flows|backend-down|cancellation|clean}" >&2; exit 2 ;;
+  adaptive)
+    E2E_IA_URL=http://ia-adaptive:8000 "${C[@]}" --profile e2e-adaptive up -d --wait --no-deps --force-recreate ia-adaptive
+    E2E_IA_URL=http://ia-adaptive:8000 "${C[@]}" up -d --wait --no-deps --force-recreate estimator-web
+    "${C[@]}" restart estimator-web-react >/dev/null; wait_healthy estimator-web-react
+    E2E_IA_URL=http://ia-adaptive:8000 driver adaptive; guard
+    E2E_IA_URL=http://ia-adaptive:8000 driver adaptive-control; guard ;;
+  clean) "${C[@]}" --profile e2e-fixture --profile e2e-adaptive --profile probes down -v --remove-orphans ;;
+  *) echo "uso: $0 {stack|flows|backend-down|cancellation|adaptive|clean}" >&2; exit 2 ;;
 esac

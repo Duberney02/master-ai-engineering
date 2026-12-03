@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.rate_limiting import ESTIMATE_LIMIT, limiter
 from app.api.security import require_estimate_key
-from app.dependencies import get_grounded_estimator
+from app.dependencies import get_adaptive_conductor, get_grounded_estimator
+from app.domain.adaptive_estimation import AdaptiveEstimationConductor
 from app.generation.rag.estimator import GroundedEstimator
 from app.generation.rag.schemas import Estimate, EstimateRequest
 
@@ -31,10 +32,23 @@ router = APIRouter(prefix="/v1/estimate", tags=["estimate"], dependencies=[Depen
 )
 @limiter.limit(ESTIMATE_LIMIT)
 async def from_transcript(
-    request: Request, payload: EstimateRequest, estimator: GroundedEstimator = Depends(get_grounded_estimator)
+    request: Request,
+    payload: EstimateRequest,
+    estimator: GroundedEstimator = Depends(get_grounded_estimator),
+    conductor: AdaptiveEstimationConductor | None = Depends(get_adaptive_conductor),
 ) -> Estimate:
-    """Estimación fundamentada desde una transcripción cruda (idempotente con `idempotency_key`)."""
+    """Estimación fundamentada desde una transcripción cruda (idempotente con `idempotency_key`).
+
+    Con el conductor adaptativo activo (Sesión 12) el router elige RAG o agente; el contrato (`Estimate`) no cambia."""
     try:
+        if conductor is not None:
+            return await conductor.from_transcript(
+                payload.transcript,
+                payload.idempotency_key,
+                legacy=lambda: estimator.estimate_from_transcript(
+                    payload.transcript, idempotency_key=payload.idempotency_key
+                ),
+            )
         return await estimator.estimate_from_transcript(payload.transcript, idempotency_key=payload.idempotency_key)
     except Exception as exc:
         logger.error("rag_estimate_failed", error_type=type(exc).__name__)

@@ -7,6 +7,7 @@ renormaliza, lo que permite comparar dimensiones sin cambiar de modelo.
 
 import asyncio
 import time
+from collections.abc import Callable
 
 import structlog
 from openai import AsyncOpenAI, RateLimitError
@@ -37,10 +38,14 @@ class OpenAIEmbedder:
         *,
         model: str | None = None,
         dimensions: int | None = None,
+        on_usage: Callable[[int], None] | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._dimensions = dimensions
+        # Optional hook that receives the tokens the PROVIDER reports for each call (`usage.prompt_tokens`): the only
+        # measurement of embedding consumption. Without it nothing changes.
+        self._on_usage = on_usage
 
     @property
     def model(self) -> str:
@@ -99,6 +104,10 @@ class OpenAIEmbedder:
                     raise
                 logger.warning("embedding_rate_limited", attempt=attempt, latency_ms=delay * 1000)
                 await asyncio.sleep(delay)
+        if self._on_usage is not None:
+            reported = getattr(getattr(response, "usage", None), "prompt_tokens", None)
+            if isinstance(reported, int) and not isinstance(reported, bool) and reported >= 0:
+                self._on_usage(reported)
         # El orden de `data` se ordena por `index` para garantizar la correspondencia texto-vector.
         ordered = sorted(response.data, key=lambda item: item.index)
         if len(ordered) != len(texts):

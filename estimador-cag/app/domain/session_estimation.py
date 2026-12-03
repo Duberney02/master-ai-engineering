@@ -9,6 +9,8 @@ La caché exacta y la semántica del pipeline sin sesión no se usan aquí: su r
 historial. La caché de completions del wrapper sí aplica, con el historial completo en su clave.
 """
 
+import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -18,6 +20,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.config import Settings, Task
+from app.domain.adaptive_estimation import AdaptiveEstimationConductor, within_deadline
 from app.domain.audience import Audience, AudienceResolution, resolve_audience
 from app.domain.pipeline import EstimationPipeline, PipelineOutcome
 from app.domain.schemas import EstimationRequest, EstimationResult
@@ -38,7 +41,7 @@ from app.foundation.prompts.loader import (
     render_user_prompt,
 )
 from app.generation.conversation.anchors import build_anchor_detector
-from app.generation.conversation.compression import CompressionPolicy
+from app.generation.conversation.compression import CompressionPolicy, CompressionReport
 from app.generation.conversation.sessions import Message, ProjectMetadata, Session, TurnObservation
 from app.generation.conversation.summarizer import LLMSummarizer
 
@@ -87,6 +90,8 @@ class Draft:
     text: str
     user: str
     completions: list[Completion]
+    # Absolute event-loop deadline of the adaptive request that produced it (None for the CAG path).
+    deadline_at: float | None = None
 
 
 @dataclass
@@ -114,8 +119,10 @@ class SessionEstimationService:
         guardrails: InputGuardrails | None = None,
         generate: Generator = generate_from_messages,
         compression: CompressionPolicy | None = None,
+        adaptive: AdaptiveEstimationConductor | None = None,
     ):
         self.settings = settings
+        self._adaptive = adaptive
         self.guardrails = guardrails or InputGuardrails(settings)
         self._generate = generate
         self.compression = compression or CompressionPolicy(
@@ -157,13 +164,20 @@ class SessionEstimationService:
     async def estimate(
         self, session: Session, request: EstimationRequest, prompt_version: str, tier: Audience | None = None
     ) -> SessionOutcome:
-        await self.check_input(request, prompt_version)
+        # One budget from the entry of the request (adaptive path): guardrails and the wait for the session lock count.
+        deadline_at = self._adaptive.start_deadline() if self._adaptive is not None else None
+        await within_deadline(self.check_input(request, prompt_version), deadline_at)
         # Un turno por sesión a la vez: el siguiente ve el historial y los metadatos ya actualizados.
-        async with session.lock:
+        await within_deadline(session.lock.acquire(), deadline_at)  # waiting for another turn counts too
+        try:
             started = time.monotonic()
             resolution = self.resolve_audience(session, request, tier)
-            draft = await self.draft(session, request, prompt_version, resolution)
+            draft = await self.draft(
+                session, request, prompt_version, resolution, allow_adaptive=True, deadline_at=deadline_at
+            )
             return await self.commit(session, request, prompt_version, draft, resolution, started)
+        finally:
+            session.lock.release()
 
     async def draft(
         self,
@@ -172,12 +186,22 @@ class SessionEstimationService:
         prompt_version: str,
         resolution: AudienceResolution,
         feedback: Feedback | None = None,
+        *,
+        allow_adaptive: bool = False,
+        deadline_at: float | None = None,
     ) -> Draft:
         """Genera y valida una estimación sin modificar la sesión (el llamador debe tener su cerrojo).
+
+        `allow_adaptive` (solo `estimate`, el flujo de `/sessions/{id}/estimate`) permite al conductor adaptativo
+        atender el PRIMER turno elegible sin feedback; Actor–Critic–Boss no lo pide y conserva el camino CAG.
 
         `feedback` añade la respuesta anterior del actor y el mensaje de revisión del crítico solo a esta
         llamada; nunca llegan al historial. La corrección automática por validación funciona igual."""
         user = render_user_prompt(request, prompt_version)
+        if allow_adaptive and self._adaptive is not None and feedback is None:
+            adaptive_draft = await self._adaptive_draft(session, request, resolution, user, deadline_at)
+            if adaptive_draft is not None:
+                return adaptive_draft
         base_messages = session.to_messages_list(
             lambda metadata: render_system_prompt(request, prompt_version, metadata, resolution.audience.value),
             user,
@@ -217,6 +241,38 @@ class SessionEstimationService:
             raise HTTPException(status_code=502, detail="LLM returned an invalid estimation")
         return Draft(result=result, text=completions[-1].text, user=user, completions=completions)
 
+    async def _adaptive_draft(
+        self,
+        session: Session,
+        request: EstimationRequest,
+        resolution: AudienceResolution,
+        user: str,
+        deadline_at: float | None = None,
+    ) -> Draft | None:
+        """First eligible turn through the adaptive conductor; `None` means "use the conversational CAG path".
+
+        The projected `EstimationResult` is what the session stores as the assistant turn (its summary carries the
+        projection assumptions and the cited reference ids), so later turns use the existing conversational path with
+        the whole history. The trace is never resent and there is no agent memory. A failure propagates (502): it is not
+        converted into the CAG path."""
+        conductor = self._adaptive
+        eligibility = conductor.check_eligibility(
+            description_chars=len(request.description),
+            has_reference_projects=bool(request.reference_projects),
+            detail_level=request.detail_level,
+            output_format=request.output_format,
+            default_audience=resolution.audience == Audience.DEFAULT,
+            has_history=session.turns_total > 0 or len(session.history) > 0,
+        )
+        if not eligibility.eligible:
+            conductor.record_legacy(eligibility.reason)
+            return None
+        run = await conductor.run(request.description, project=True, deadline_at=deadline_at)
+        text = json.dumps(run.result.model_dump(mode="json", exclude={"out_of_scope"}), ensure_ascii=False)
+        return Draft(
+            result=run.result, text=text, user=user, completions=run.stage_completions(), deadline_at=deadline_at
+        )
+
     async def commit(
         self,
         session: Session,
@@ -230,11 +286,13 @@ class SessionEstimationService:
         """Confirma el borrador como turno de la sesión: metadatos, historial, audiencia y compresión.
 
         `extra_completions` (borradores previos, revisiones del crítico) suman a las métricas del turno."""
-        metadata, metadata_completions = await self._updated_metadata(session, request, draft.result.summary)
+        metadata, metadata_completions = await self._updated_metadata(
+            session, request, draft.result.summary, draft.deadline_at
+        )
         session.record_turn(draft.user, draft.text, metadata)
         self._remember_audience(session, resolution)
         # Política de compresión tras cada turno: anclas y resumen de lo que sale de la ventana.
-        compression = await self.compression.apply(session.history)
+        compression = await self._bounded_compression(session, draft.deadline_at)
         outcome = EstimationPipeline._outcome(
             draft.result,
             prompt_version,
@@ -259,6 +317,25 @@ class SessionEstimationService:
             audience=resolution.audience,
             audience_rule=resolution.rule,
         )
+
+    async def _bounded_compression(self, session: Session, deadline_at: float | None) -> CompressionReport:
+        """Compression after an ADAPTIVE turn never outlives the request deadline.
+
+        If the budget is already spent it is skipped (the retired turns stay queued for the next turn); if it expires
+        inside, it degrades like an existing summary failure (the turns being compressed are not summarized). It
+        does not
+        restart or extend the budget; cancellation propagates."""
+        if deadline_at is None:
+            return await self.compression.apply(session.history)
+        if asyncio.get_running_loop().time() >= deadline_at:
+            logger.warning("compression_skipped_deadline")
+            return CompressionReport()
+        try:
+            async with asyncio.timeout_at(deadline_at):
+                return await self.compression.apply(session.history)
+        except TimeoutError:
+            logger.warning("compression_deadline_exceeded")
+            return CompressionReport(summary_failed=True)
 
     @staticmethod
     def _observe_turn(
@@ -296,11 +373,16 @@ class SessionEstimationService:
         session.audience_rule = resolution.rule
 
     async def _updated_metadata(
-        self, session: Session, request: EstimationRequest, estimation_summary: str
+        self,
+        session: Session,
+        request: EstimationRequest,
+        estimation_summary: str,
+        deadline_at: float | None = None,
     ) -> tuple[ProjectMetadata, list[Completion]]:
         """Llamada adicional al LLM que devuelve los metadatos actualizados (JSON validado).
 
-        Nunca falla la estimación: ante cualquier error se conservan los metadatos anteriores."""
+        Nunca falla la estimación: ante cualquier error se conservan los metadatos anteriores. Con `deadline_at` (turno
+        adaptativo) la llamada no puede sobrepasar el plazo de la solicitud: al agotarse se conservan los metadatos."""
         current = session.metadata
         system, user = render_metadata_extraction_prompt(
             current, request.description[:_METADATA_INPUT_CHARS], estimation_summary[:_METADATA_SUMMARY_CHARS]
@@ -310,12 +392,13 @@ class SessionEstimationService:
             {"role": "user", "content": user},
         ]
         try:
-            completion = await self._generate(
-                messages,
-                accept=_is_valid_metadata,
-                max_tokens=_METADATA_MAX_TOKENS,
-                **await self._model_options("metadata"),
-            )
+            async with asyncio.timeout_at(deadline_at):
+                completion = await self._generate(
+                    messages,
+                    accept=_is_valid_metadata,
+                    max_tokens=_METADATA_MAX_TOKENS,
+                    **await self._model_options("metadata"),
+                )
         except Exception as exc:
             logger.warning("metadata_extraction_failed", error_type=type(exc).__name__)
             return current, []

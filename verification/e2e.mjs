@@ -1,12 +1,13 @@
 // Recorridos de extremo a extremo de 14.1: cliente → Nginx (React) → Go → Python, con proveedor simulado.
 // El navegador se sustituye por un cliente Node que usa el mismo contrato HTTP y la misma cancelación (AbortController)
 // que `estimatorApi.ts`; las pruebas Vitest cubren el cableado interno de React.
-//   node e2e.mjs flows | backend-down | cancellation
+//   node e2e.mjs flows | backend-down | cancellation | adaptive | adaptive-control
 import { readFileSync } from "node:fs";
 
 const CLIENT = process.env.CLIENT ?? "http://estimator-web-react:8080";
 const SIM = process.env.SIM ?? "http://openai-fake:8080";
 const FIXTURE = process.env.FIXTURE ?? "http://ia-fixture:8000";
+const ADAPTIVE = process.env.ADAPTIVE ?? "http://ia-adaptive:8000";
 const resultados = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -225,10 +226,133 @@ async function cancelacion() {
   ok("SSE transcripción/tras el primer token: cierre hasta Python, liberación del proveedor, un POST y sin datos parciales", rt.eventos.some((x) => x.name === "token") && s.posts === 1 && s.committed === 0 && s.cache_writes === 0, JSON.stringify(s));
 }
 
+// --- Estimación adaptativa (Sesión 12, fase 9) ---------------------------------------------------------------------------------
+// Cliente → Nginx → Go REALES → Python REAL (`tests/adaptive_fixture.py`: routers, pipeline, sesiones, guardrails, conductor e
+// historial reales; clasificador, agente, recuperación y generadores simulados). Todo lo que devuelve es SIMULADO: prueba el
+// contrato y el flujo, no la calidad semántica. El escenario se elige con una marca en el texto.
+const adaptiveState = () => call("/__test/state", { base: ADAPTIVE }).then((r) => r.json);
+const adaptiveReset = () => call("/__test/reset", { method: "POST", base: ADAPTIVE });
+const texto = (marca, extra = "") => `${marca} Reunión con el cliente: necesitamos un backend de pedidos, una integración con SAP, una app móvil para repartidores y un panel de analítica para dirección. ${extra}`;
+const REST = (marca, extra = {}) => ({ description: texto(marca), project_type: "web_saas", detail_level: "medium", output_format: "phases_table", ...extra });
+const abstencion = (r) => r.json?.result?.out_of_scope === true && r.json.result.total_cost_eur === 0 && r.json.result.summary.startsWith("Out of scope:");
+
+async function adaptativo() {
+  await adaptiveReset();
+  let st = await adaptiveState();
+
+  // 1. Primer turno conversacional elegible: estimación fundamentada completa (la estrategia se elige dentro de Python)
+  const s = await call("/api/v1/sessions", { method: "POST" });
+  const sid = s.json?.session_id;
+  const t1 = await call(`/api/v1/sessions/${sid}/estimate`, { method: "POST", body: turno(texto("[S-COMPLETE]")) });
+  const r1 = t1.json?.result;
+  ok("adaptativo/turno 1: 200, esquema de sesión y estimación completa (no abstención)", t1.status === 200 && t1.json?.turn_count === 1 && r1?.out_of_scope === false && r1.total_cost_eur > 0 && r1.phases?.length === 4, t1.text);
+  ok("adaptativo/turno 1: modelo de la estrategia ejecutada en las métricas", t1.json?.metrics?.model === "gpt-5", t1.text);
+  st = await adaptiveState();
+  ok("adaptativo/turno 1: una clasificación, una ejecución del agente y ninguna llamada CAG ni RAG", st.classifier_calls === 1 && st.agent_sessions === 1 && st.cag_session_calls === 0 && st.rag_llm_calls === 0, JSON.stringify(st));
+  ok("adaptativo/turno 1: el historial persiste una fila", st.history_rows === 1, JSON.stringify(st));
+
+  // 2. Continuidad estructural: el turno 2 usa el camino conversacional con el resultado del turno 1 en el historial
+  const t2 = await call(`/api/v1/sessions/${sid}/estimate`, { method: "POST", body: turno("Añade notificaciones push para los repartidores, por favor.") });
+  st = await adaptiveState();
+  ok("adaptativo/turno 2: 200, camino CAG, sin nueva clasificación ni agente", t2.status === 200 && t2.json?.turn_count === 2 && st.classifier_calls === 1 && st.agent_sessions === 1 && st.cag_session_calls === 1, `${t2.status} ${JSON.stringify(st)}`);
+  ok("adaptativo/turno 2: el historial enviado al modelo contiene las referencias del turno 1 (solo estructural)", st.last_cag_turn_has_adaptive_references === true, JSON.stringify(st));
+
+  // 3. REST: completa, historial por ID y acierto de caché exacta (no es una nueva ejecución del agente)
+  await adaptiveReset();
+  const e1 = await call("/api/v1/estimate", { method: "POST", body: REST("[S-COMPLETE]") });
+  ok("adaptativo/REST: 200 con resultado completo e ID de historial", e1.status === 200 && e1.json?.result?.out_of_scope === false && e1.json?.estimation_id != null && e1.json?.cache_source === "none", e1.text);
+  const det = await call(`/api/v1/estimations/${e1.json?.estimation_id}`);
+  ok("adaptativo/REST: el detalle del historial coincide con la respuesta", det.status === 200 && JSON.stringify(det.json?.result) === JSON.stringify(e1.json?.result), det.text);
+  const e2 = await call("/api/v1/estimate", { method: "POST", body: REST("[S-COMPLETE]") });
+  st = await adaptiveState();
+  ok("adaptativo/REST repetida: acierto de caché exacta, sin nueva clasificación ni agente", e2.status === 200 && e2.json?.cached === true && e2.json?.cache_source === "exact" && st.classifier_calls === 1 && st.agent_sessions === 1, `${e2.text.slice(0, 200)} ${JSON.stringify(st)}`);
+
+  // 4. SSE: result, metadata, done
+  await adaptiveReset();
+  const sseOk = await sse("/api/v1/estimate/stream", REST("[S-COMPLETE]"));
+  ok("adaptativo/SSE: result, metadata, done", sseOk.status === 200 && sseOk.eventos.map((x) => x.name).join(",") === "result,metadata,done" && JSON.parse(sseOk.eventos[0].data).out_of_scope === false, JSON.stringify(sseOk.eventos.map((x) => x.name)));
+
+  // 5. Abstenciones: no son una estimación válida de coste cero
+  await adaptiveReset();
+  const parcial = await call("/api/v1/estimate", { method: "POST", body: REST("[S-PARTIAL]") });
+  ok("adaptativo/referencias insuficientes: abstención (out_of_scope, coste 0, nombra el componente sin referencias)", parcial.status === 200 && abstencion(parcial) && /SAP/.test(parcial.json.result.summary) && /no está estimado/.test(parcial.json.result.summary), parcial.text);
+  const sinAlcance = await call("/api/v1/estimate", { method: "POST", body: REST("[S-NOSCOPE]") });
+  ok("adaptativo/ausencia de alcance: abstención, sin estimar nada", sinAlcance.status === 200 && abstencion(sinAlcance), sinAlcance.text);
+  st = await adaptiveState();
+  ok("adaptativo/abstenciones: no se almacenan en la caché ni se ejecuta RAG", st.exact_cache_entries === 0 && st.rag_llm_calls === 0, JSON.stringify(st));
+  const sseAbst = await sse("/api/v1/estimate/stream", REST("[S-PARTIAL]"));
+  ok("adaptativo/SSE abstención: result con out_of_scope y coste 0", sseAbst.eventos[0]?.name === "result" && abstencion({ json: { result: JSON.parse(sseAbst.eventos[0].data) } }), JSON.stringify(sseAbst.eventos.map((x) => x.name)));
+
+  // 6. Errores controlados: sin autorización stateful y fallo del agente; nada se persiste y no hay fallback a RAG
+  await adaptiveReset();
+  for (const [marca, nombre] of [["[S-NOAUTH]", "sin autorización stateful"], ["[S-FAIL]", "fallo del agente"]]) {
+    const r = await call("/api/v1/estimate", { method: "POST", body: REST(marca) });
+    ok(`adaptativo/${nombre}: error saneado (5xx) sin detalle interno`, r.status >= 500 && sanitizado(r.text) && !/stateful|Adaptive|authorization|autoriz/i.test(r.text), `${r.status} ${r.text}`);
+    const sseErr = await sse("/api/v1/estimate/stream", REST(marca));
+    const ev = sseErr.eventos.at(-1);
+    ok(`adaptativo/${nombre}: SSE emite un único evento error saneado`, sseErr.eventos.length === 1 && ev?.name === "error" && sanitizado(ev.data ?? "") && !/stateful|Adaptive/i.test(ev.data ?? ""), JSON.stringify(sseErr.eventos));
+  }
+  st = await adaptiveState();
+  ok("adaptativo/errores: ninguna fila de historial, ninguna caché y ningún RAG de sustitución", st.history_rows === 0 && st.exact_cache_entries === 0 && st.rag_llm_calls === 0 && st.retrieval_calls === 0, JSON.stringify(st));
+
+  // 7. Estrategia RAG elegida por el router y opciones legacy (no se invoca al clasificador)
+  await adaptiveReset();
+  const rag = await call("/api/v1/estimate", { method: "POST", body: REST("[S-SIMPLE]") });
+  st = await adaptiveState();
+  ok("adaptativo/RAG: 200 y solo RAG (ni agente ni CAG)", rag.status === 200 && st.rag_llm_calls >= 2 && st.agent_sessions === 0 && st.cag_pipeline_calls === 0, `${rag.status} ${JSON.stringify(st)}`);
+  await adaptiveReset();
+  const legacy = await call("/api/v1/estimate", { method: "POST", body: REST("[S-COMPLETE]", { detail_level: "detailed" }) });
+  st = await adaptiveState();
+  ok("adaptativo/opción legacy (detail_level distinto): camino CAG, sin clasificar", legacy.status === 200 && st.classifier_calls === 0 && st.cag_pipeline_calls === 1, `${legacy.status} ${JSON.stringify(st)}`);
+  const corta = await call("/api/v1/estimate", { method: "POST", body: { ...ESTIMATE } });
+  st = await adaptiveState();
+  ok("adaptativo/descripción corta: camino CAG, sin clasificar", corta.status === 200 && st.classifier_calls === 0 && st.cag_pipeline_calls === 2, `${corta.status} ${JSON.stringify(st)}`);
+
+  // 8. Cancelación durante la clasificación hasta Python: sin filas ni caché ni llamadas posteriores
+  await adaptiveReset();
+  const ctl = new AbortController();
+  const p = fetch(CLIENT + "/api/v1/estimate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(REST("[S-HANG]")), signal: ctl.signal }).then((r) => r.text()).catch((e) => e.name);
+  const fin = Date.now() + 6000; while (Date.now() < fin && (await adaptiveState()).classifier_calls < 1) await sleep(40);
+  ctl.abort(); const rc = await p;
+  const fin2 = Date.now() + 6000; while (Date.now() < fin2 && !(await adaptiveState()).classifier_cancelled) await sleep(40);
+  st = await adaptiveState();
+  ok("adaptativo/cancelación en clasificación: el cliente la recibe y Python cancela la clasificación", rc === "AbortError" && st.classifier_cancelled === true, `${rc} ${JSON.stringify(st)}`);
+  ok("adaptativo/cancelación: sin filas, sin caché, sin agente ni RAG", st.history_rows === 0 && st.exact_cache_entries === 0 && st.agent_sessions === 0 && st.rag_llm_calls === 0, JSON.stringify(st));
+}
+
+// --- Control negativo del E2E adaptativo ---------------------------------------------------------------------------------------
+// Demuestra que los detectores del arnés NO son vacuos: ante comportamientos incorrectos producidos por dobles del fixture (solo en
+// pruebas; el código operativo no cambia) cada detector debe FALLAR. Un detector que acepta un comportamiento incorrecto hace fallar
+// este modo. Los mismos detectores se comprueban antes sobre el comportamiento correcto (deben aceptarlo).
+const soloAgente = (st) => st.agent_sessions === 1 && st.rag_llm_calls === 0 && st.retrieval_calls === 0 && st.cag_pipeline_calls === 0;
+const sinFallbackRag = (r, st) => r.status >= 500 && st.rag_llm_calls === 0 && st.retrieval_calls === 0 && st.history_rows === 0;
+const abstencionCorrecta = (r) => r.json?.result?.out_of_scope === true && r.json.result.total_cost_eur === 0 && r.json.result.summary.startsWith("Out of scope:");
+const costeCeroComoValido = (r) => r.json?.result?.out_of_scope === false && r.json.result.total_cost_eur === 0;
+
+async function control() {
+  const estimar = async (marca) => { await adaptiveReset(); const r = await call("/api/v1/estimate", { method: "POST", body: REST(marca) }); return [r, await adaptiveState()]; };
+
+  // Comportamiento correcto: los detectores lo aceptan
+  let [r, st] = await estimar("[S-COMPLETE]");
+  ok("control/correcto: «solo agente» acepta la selección correcta", r.status === 200 && soloAgente(st), JSON.stringify(st));
+  [r, st] = await estimar("[S-FAIL]");
+  ok("control/correcto: «sin fallback» acepta un fallo del agente sin RAG", sinFallbackRag(r, st), `${r.status} ${JSON.stringify(st)}`);
+  [r, st] = await estimar("[S-PARTIAL]");
+  ok("control/correcto: «abstención correcta» acepta la abstención real y no ve un coste cero válido", abstencionCorrecta(r) && !costeCeroComoValido(r), r.text);
+
+  // Comportamientos incorrectos: cada detector debe rechazarlos
+  [r, st] = await estimar("[F-WRONG]");
+  ok("control/estrategia incorrecta (RAG en lugar del agente): «solo agente» la RECHAZA", r.status === 200 && !soloAgente(st), JSON.stringify(st));
+  [r, st] = await estimar("[F-FALLBACK]");
+  ok("control/fallback prohibido (RAG tras fallar el agente): «sin fallback» lo RECHAZA", r.status === 200 && !sinFallbackRag(r, st), `${r.status} ${JSON.stringify(st)}`);
+  [r, st] = await estimar("[F-ABSTAIN-VALID]");
+  ok("control/abstención presentada como estimación válida de coste cero: «abstención correcta» la RECHAZA y «coste cero válido» la detecta", !abstencionCorrecta(r) && costeCeroComoValido(r), r.text);
+}
+
 const modo = process.argv[2];
 try {
-  if (modo === "flows") await flujos(); else if (modo === "backend-down") await caido(); else if (modo === "cancellation") await cancelacion();
-  else { console.error("uso: node e2e.mjs flows|backend-down|cancellation"); process.exit(2); }
+  if (modo === "flows") await flujos(); else if (modo === "backend-down") await caido(); else if (modo === "cancellation") await cancelacion(); else if (modo === "adaptive") await adaptativo(); else if (modo === "adaptive-control") await control();
+  else { console.error("uso: node e2e.mjs flows|backend-down|cancellation|adaptive|adaptive-control"); process.exit(2); }
 } catch (e) { ok(`excepción en ${modo}`, false, e.stack ?? e); }
 const fallos = resultados.filter((r) => !r.ok);
 for (const r of resultados) console.log(`${r.ok ? "OK   " : "FALLA"} ${r.nombre}${r.ok ? "" : " -> " + r.detalle}`);

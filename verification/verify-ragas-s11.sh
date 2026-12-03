@@ -5,6 +5,9 @@
 #   MODE=real      PROJECT=verify-s11eval HEAVY_LOCK=<archivo> verification/verify-ragas-s11.sh <paso>   # evaluación REAL: cuesta dinero
 #
 # Para gpt-6-luna: EVAL_LLM_MODEL=gpt-6-luna EVAL_SEND_TEMPERATURE=false EVAL_REASONING_EFFORT=none (ver README).
+# Campaña real de la Sesión 12 (grupo 10, SOLO MODE=real y con autorización del propietario): s12-probe | s12-retrieval |
+# s12-agent-debug | s12-router  (ver estimador-cag/scripts/run_s12_campaign.py y design.md; exigen S12_AUTH_FILE, S12_DATA_CONTEXT,
+# S12_AUTH_REFERENCE y los modelos aprobados; cualquier condición ausente rechaza el paso antes de llamar a nadie).
 # Pasos: prepare | ingest | collect-1 | score-1 | collect-ids | score-ids | gate-evidence | score-file | functional | collect | baseline | gate | selftest-timeout | clean
 # Comparación reproducible de consultas concretas: EVAL_IDS=G1,G3 … collect-ids && … score-ids (misma RUN).
 # Reglas: proyecto Docker `verify-s11*` propio; base de datos propia en una red INTERNA; solo los contenedores que llaman a
@@ -33,7 +36,7 @@ if [[ "$MODE" == real ]]; then NET_EGRESS="${PROJECT}_default"; else NET_EGRESS=
 API="${PROJECT}-api"
 FAKE="${PROJECT}-fake"
 CACHE_FILE="$ROOT/.verification/cache/cl100k_base.tiktoken"
-KEY_FILE="$ROOT/estimador-cag/.env"            # fuente de la credencial (solo OPENAI_API_KEY)
+KEY_FILE="${S12_KEY_FILE:-$ROOT/estimador-cag/.env}"   # fuente de la credencial (solo OPENAI_API_KEY); load_key exige que esté ignorada por Git
 OPENAI_KEY=""                                  # variable de shell NO exportada: solo se pasa al `docker create` que la necesita
 TIMEOUT_SECONDS="${TIMEOUT_SECONDS:-1800}"
 
@@ -187,6 +190,91 @@ run_script() {  # run_script <segundos> <nombre> <mount-evals|sandbox|no> <redes
     --entrypoint python "$IMAGE" "$@"
 }
 
+# Campaña real de la Sesión 12: cada paso ejecuta UNA actividad de `scripts/run_s12_campaign.py` con el guardián cerrado por
+# defecto, el libro de consumo por actividad y la evidencia en $RUNDIR/s12-<actividad>. Nunca existe en el ensayo.
+step_s12() {  # step_s12 <etapa> <actividad> <modelo-clasificador> <modelo-agente> [más variables -e…]
+  local stage="$1" activity="$2" classifier="$3" agent="$4"; shift 4
+  [[ "$MODE" == real ]] || { echo "los pasos s12-* solo existen en MODE=real (el modo simulado es scripts/run_agent_s12.py --stub)" >&2; exit 2; }
+  : "${S12_AUTH_FILE:?define S12_AUTH_FILE (autorización del propietario, fuera del repositorio)}"
+  : "${S12_DATA_CONTEXT:?define S12_DATA_CONTEXT (academic o synthetic)}"
+  : "${S12_AUTH_REFERENCE:?define S12_AUTH_REFERENCE (la referencia de la autorización)}"
+  [[ -r "$S12_AUTH_FILE" ]] || { echo "no se puede leer S12_AUTH_FILE" >&2; exit 2; }
+  case "$S12_AUTH_FILE" in "$ROOT"/*) echo "S12_AUTH_FILE no debe estar dentro del repositorio" >&2; exit 2 ;; esac
+  local prices; prices="$(sed -n 's/^MODEL_PRICES=//p' "$ROOT/estimador-cag/.env.example")"
+  run_limited "${S12_TIMEOUT:-900}" "${PROJECT}-s12-${activity//[^a-z0-9]/}" "$NET_EGRESS" --network "$NET_INT" "${COMMON[@]}" "${CFG[@]}" "${AUTH[@]}" \
+    -v "$RUNDIR:/evidence" -v "$S12_AUTH_FILE:/auth/authorization.json:ro" \
+    -e "S12_REAL_EVALUATION=${S12_REAL_EVALUATION:-}" -e "ADAPTIVE_STATEFUL_DATA_CONTEXT=$S12_DATA_CONTEXT" \
+    -e "ADAPTIVE_STATEFUL_AUTHORIZATION_REFERENCE=$S12_AUTH_REFERENCE" -e "MODEL_PRICES=$prices" \
+    -e "COMPLEXITY_CLASSIFIER_MODEL=$classifier" -e "AGENT_MODEL=$agent" "$@" \
+    --entrypoint python "$IMAGE" scripts/run_s12_campaign.py run --mode real --stage "$stage" --activity "$activity" \
+    --authorization /auth/authorization.json --out "/evidence/${S12_OUT_NAME:-s12-$activity}" ${S12_EXTRA_ARGS:-}
+}
+
+# 10.2: depuración acotada del agente con retrieval HÍBRIDO + reranking. Las precondiciones se comprueban aquí, ANTES de
+# crear el contenedor facturable (el preflight del script comprueba además el reranker, el entorno y el corpus desde dentro).
+step_s12_agent_debug() {
+  local carry="${S12_CARRY_LEDGER:-stage-10A-ledger.reconciled.json}" reranker="cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+  [[ "$EVAL_SEND_TEMPERATURE" == false ]] || { echo "s12-agent-debug exige EVAL_SEND_TEMPERATURE=false (los modelos rechazan temperature)" >&2; exit 2; }
+  [[ "$carry" != */* && -s "$RUNDIR/$carry" ]] || { echo "falta el ledger acumulado $RUNDIR/$carry (se reanuda siempre; nunca se parte de cero)" >&2; exit 2; }
+  docker volume inspect "${PROJECT}-hfcache" >/dev/null 2>&1 || { echo "falta el volumen ${PROJECT}-hfcache con los pesos del reranker (no se descargan aquí)" >&2; exit 2; }
+  [[ "$(docker inspect -f '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null || true)" == true ]] || { echo "la base aislada $DB_CONTAINER no está en ejecución" >&2; exit 2; }
+  [[ "$(psql_db -c "select count(*) as chunks, count(distinct document_id) as documentos, min(vector_dims(embedding)) as dim_min, max(vector_dims(embedding)) as dim_max from chunks")" == "52|15|1536|1536" ]] \
+    || { echo "el corpus aislado no es el original (se esperaba 52|15|1536|1536)" >&2; exit 2; }
+  [[ "$(psql_db -c "select count(*) from documents where document_type<>'historical_budget'")" == 0 ]] || { echo "documentos ajenos al corpus" >&2; exit 2; }
+  python3 - "$RUNDIR/$carry" <<'PY' || { echo "el saldo de 10.2 o el de la etapa no alcanza para una llamada" >&2; exit 2; }
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+left_activity = d["activities"]["10.2"]["budget_usd"] - d["activities"]["10.2"]["conservative_charge_usd"]
+left_total = d["cap_usd"] - sum(a["conservative_charge_usd"] for a in d["activities"].values())
+sys.exit(0 if left_activity > 0 and left_total > 0 else 1)
+PY
+  S12_TIMEOUT="${S12_TIMEOUT:-3000}" S12_EXTRA_ARGS="--carry-ledger /evidence/$carry" \
+    step_s12 10A 10.2 gpt-5-mini gpt-5-mini -e AGENT_MAX_COST_USD=0.25 -e AGENT_REASONING_EFFORT=medium \
+    -e RETRIEVAL_SEARCH_MODE=hybrid -e RERANKER_ENABLED=true -e "RERANKER_MODEL=$reranker" \
+    -e AGENT_SEARCH_TOP_K=5 -e AGENT_SEARCH_DISTANCE_THRESHOLD=0.6 \
+    -e HF_HOME=/hf -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -v "${PROJECT}-hfcache:/hf:ro"
+}
+
+# 10.1: one real Structured Outputs probe (gpt-5-mini, strict text.format, store=False, no retries) charged to the existing
+# 10.1 balance of the reconciled 10A ledger. Preconditions are checked BEFORE the billable container exists.
+step_s12_structured_probe() {
+  local carry="stage-10A-ledger.repriced-approved.json"   # fixed: no override, an obsolete consolidated ledger is never resumed
+  [[ "$EVAL_SEND_TEMPERATURE" == false ]] || { echo "s12-structured-probe exige EVAL_SEND_TEMPERATURE=false" >&2; exit 2; }
+  [[ "${EVAL_LLM_RETRIES:-}" == 0 ]] || { echo "s12-structured-probe exige EVAL_LLM_RETRIES=0 (una sola llamada, sin reintentos)" >&2; exit 2; }
+  [[ "$carry" != */* && -s "$RUNDIR/$carry" ]] || { echo "falta el ledger acumulado aprobado $RUNDIR/$carry" >&2; exit 2; }
+  S12_OUT_NAME=s12-10.1-structured S12_EXTRA_ARGS="--probe structured --carry-ledger /evidence/$carry" \
+    step_s12 10A 10.1 gpt-5-mini gpt-5-mini
+}
+
+# 10.7: the 42 classifications of the Complexity Router (stage 10B), with its OWN ledger (no carry from 10A) and no SDK retries.
+step_s12_router() {
+  [[ "$EVAL_SEND_TEMPERATURE" == false ]] || { echo "s12-router exige EVAL_SEND_TEMPERATURE=false" >&2; exit 2; }
+  [[ "${EVAL_LLM_RETRIES:-}" == 0 ]] || { echo "s12-router exige EVAL_LLM_RETRIES=0 (los reintentos del SDK añadirían llamadas sin contar)" >&2; exit 2; }
+  [[ "${S12_CLASSIFIER_MODEL:-gpt-5-mini}" == gpt-5-mini ]] || { echo "s12-router solo admite gpt-5-mini" >&2; exit 2; }
+  [[ -z "${S12_EXTRA_ARGS:-}" ]] || { echo "s12-router no admite S12_EXTRA_ARGS (el ledger de 10B es independiente)" >&2; exit 2; }
+  step_s12 10B 10.7 gpt-5-mini gpt-5-mini
+}
+
+# 10.3 (final academic acceptance): ONE gpt-5 (medium) agent run over the complex academic transcript, hybrid retrieval with
+# reranking over the original isolated corpus, own ledger (stage ACADEMIC, 0.50 USD), no SDK retries, no carried balance.
+step_s12_academic_final() {
+  local reranker="cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+  [[ "$EVAL_SEND_TEMPERATURE" == false ]] || { echo "s12-academic-final exige EVAL_SEND_TEMPERATURE=false" >&2; exit 2; }
+  [[ "${EVAL_LLM_RETRIES:-}" == 0 ]] || { echo "s12-academic-final exige EVAL_LLM_RETRIES=0" >&2; exit 2; }
+  [[ -z "${S12_EXTRA_ARGS:-}" ]] || { echo "s12-academic-final no admite S12_EXTRA_ARGS (ledger propio, sin saldo heredado)" >&2; exit 2; }
+  [[ ! -e "$RUNDIR/s12-10.3-academic" ]] || { echo "ya existe $RUNDIR/s12-10.3-academic: la ejecución académica es única y no se repite" >&2; exit 2; }
+  docker volume inspect "${PROJECT}-hfcache" >/dev/null 2>&1 || { echo "falta el volumen ${PROJECT}-hfcache con los pesos del reranker" >&2; exit 2; }
+  [[ "$(docker inspect -f '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null || true)" == true ]] || { echo "la base aislada $DB_CONTAINER no está en ejecución" >&2; exit 2; }
+  [[ "$(psql_db -c "select count(*) as chunks, count(distinct document_id) as documentos, min(vector_dims(embedding)) as dim_min, max(vector_dims(embedding)) as dim_max from chunks")" == "52|15|1536|1536" ]] \
+    || { echo "el corpus aislado no es el original (se esperaba 52|15|1536|1536)" >&2; exit 2; }
+  [[ "$(psql_db -c "select count(*) from documents where document_type<>'historical_budget'")" == 0 ]] || { echo "documentos ajenos al corpus" >&2; exit 2; }
+  S12_OUT_NAME=s12-10.3-academic S12_TIMEOUT="${S12_TIMEOUT:-1500}" \
+    step_s12 ACADEMIC 10.3 gpt-5-mini gpt-5 -e AGENT_MAX_COST_USD=0.40 -e AGENT_REASONING_EFFORT=medium \
+    -e RETRIEVAL_SEARCH_MODE=hybrid -e RERANKER_ENABLED=true -e "RERANKER_MODEL=$reranker" \
+    -e AGENT_SEARCH_TOP_K=5 -e AGENT_SEARCH_DISTANCE_THRESHOLD=0.6 \
+    -e HF_HOME=/hf -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -v "${PROJECT}-hfcache:/hf:ro"
+}
+
 step_ingest() {
   log "ingesta de los 15 presupuestos (solo budgets_sample.json; sin corpus de tareas ni de contradicciones)"
   run_limited 600 "${PROJECT}-ingest" - --network "$NET_INT" "${COMMON[@]}" -e LLM_PROVIDER=openai -e OPENAI_API_KEY=sk-test-dummy \
@@ -300,6 +388,15 @@ case "$STEP" in
   baseline) step_baseline ;;
   gate) step_gate ;;
   selftest-timeout) step_selftest_timeout ;;
+  s12-probe) step_s12 10A 10.1 gpt-5-mini gpt-5-mini ;;
+  s12-retrieval) step_s12 10A 1.4 gpt-5-mini gpt-5-mini ;;
+  s12-retrieval-hybrid)  # 1.4 again, hybrid + cross-encoder, resuming the ledger of the first run (never a new campaign)
+    S12_OUT_NAME=s12-1.4-hybrid S12_EXTRA_ARGS="--retrieval-variant hybrid_rerank --carry-ledger /evidence/stage-10A-ledger.json" \
+      step_s12 10A 1.4 gpt-5-mini gpt-5-mini -e RETRIEVAL_SEARCH_MODE=hybrid -e RERANKER_ENABLED=true -e HF_HOME=/hf -v "${PROJECT}-hfcache:/hf" ;;
+  s12-agent-debug) step_s12_agent_debug ;;
+  s12-academic-final) step_s12_academic_final ;;
+  s12-structured-probe) step_s12_structured_probe ;;
+  s12-router) step_s12_router ;;
   clean) step_clean ;;
   *) echo "paso desconocido: $STEP" >&2; exit 2 ;;
 esac

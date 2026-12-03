@@ -1,0 +1,7 @@
+Llamada de seguimiento — Proyecto "Página de aterrizaje"
+Cliente: Carla Esteve (Dueña, Bodega Esteve)
+
+[00:00:10] Carla: Hola, qué tal el fin de semana, nosotros fatal con el tráfico para llegar a la bodega, imagina. Bueno, a lo que íbamos.
+[00:00:40] Carla: Queremos una página de aterrizaje para la campaña de vendimia: una sola página con vídeo, formulario de contacto y mapa. Ya os pasé las fotos. Por cierto, el domingo jugamos la final de petanca.
+[00:01:30] Consultor: ¿Algo más aparte de la página?
+[00:01:34] Carla: No, solo la página. Lo demás de la web ya está hecho. Una estimación sencilla, por favor.

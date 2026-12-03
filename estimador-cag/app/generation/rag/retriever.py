@@ -247,6 +247,22 @@ class ChunkRetriever:
         self._rerank_top_n = rerank_top_n
         self._rrf_k = rrf_k
 
+    async def distinct_sectors(self, chunk_types: Sequence[str], limit: int) -> list[str]:
+        """Distinct `client_sector` values of the given chunk types (sorted, at most `limit`): a plain SQL read."""
+        sector = Chunk.metadata_["client_sector"].astext
+        statement = (
+            select(sector)
+            .where(Chunk.chunk_type.in_(list(chunk_types)), sector.is_not(None))
+            .distinct()
+            .order_by(sector)
+            .limit(limit)
+        )
+        try:
+            async with self._session_factory() as session:
+                return [row[0] for row in (await session.execute(statement)).all() if row[0]]
+        except Exception as exc:
+            raise RetrievalError("sector catalog unavailable") from exc
+
     async def embed(self, text_: str) -> list[float]:
         if self._embedder is None:
             raise EmbedderUnavailableError("embedding service is not configured")

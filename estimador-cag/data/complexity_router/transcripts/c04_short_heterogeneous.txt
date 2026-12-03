@@ -1,0 +1,6 @@
+Reunión rápida — Proyecto "Plataforma de reparto"
+Cliente: Hugo Navas (CEO, EntregaYa)
+
+[00:00:20] Hugo: Tres cosas, en corto. Primero, un backend con API para pedidos y repartidores. Segundo, una app móvil para los repartidores con mapa y confirmación de entrega. Tercero, un panel de analítica con KPIs de tiempos de entrega para dirección.
+[00:01:05] Consultor: ¿Alguna relación entre ellas?
+[00:01:10] Hugo: Comparten datos, pero son equipos y tecnologías distintas. Quiero un precio por cada una y el total.

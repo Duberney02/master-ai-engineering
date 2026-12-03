@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings
 from app.foundation.llm.cache import EstimationCache, make_key
+from app.foundation.llm.pricing import resolve_price, token_cost_usd
 from app.foundation.llm.runtime_config import provider_for_model
 
 logger = structlog.get_logger(__name__)
@@ -58,10 +59,12 @@ def total_cost(values: list[float | None]) -> float | None:
 
 
 def estimate_cost(settings: Settings, result: Completion) -> float | None:
-    price = settings.model_prices.get(result.model)
+    # Same resolver as the Responses API. Chat usage carries no cached-token count, so every input token is billed at
+    # the full input price: never below the real cost, and nothing is counted twice.
+    price = resolve_price(settings, result.model)
     if price is None or not result.usage_available:
         return None
-    return round((result.input_tokens * price.input + result.output_tokens * price.output) / 1e6, 9)
+    return token_cost_usd(price, result.input_tokens, result.output_tokens)
 
 
 class LLMWrapper:

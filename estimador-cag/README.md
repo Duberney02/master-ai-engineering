@@ -1324,3 +1324,42 @@ además construye la imagen Docker y comprueba que arranca sin root y queda `hea
 - La extracción de metadatos es una llamada LLM adicional: puede equivocarse y suma latencia y tokens
 - Cada turno debe aportar al menos 20 caracteres entre mensaje y adjuntos (mínimo de la solicitud estructurada)
 - No hay tiempo de espera configurable para las llamadas al proveedor (se usa el del SDK)
+
+### Agente de estimación hecho a mano y estimación adaptativa (sesión 12)
+
+Un bucle manual (sin frameworks de agentes) sobre la **Responses API** que recibe una transcripción, la descompone en componentes,
+busca presupuestos históricos por componente y devuelve una estimación estructurada con su traza.
+
+- **Bucle** (`app/generation/agentic/estimation_agent.py`): razona → actúa → observa; `function_call` / `function_call_output` con el
+  mismo `call_id`, `previous_response_id`, `parallel_tool_calls=false`, `reasoning.summary="auto"`, `store=True` solo con datos
+  académicos o sintéticos autorizados; límites de iteraciones, llamadas, tokens, coste y tiempo; terminación autónoma.
+- **Dos tools** con JSON Schema plano `strict: true`: `search_budgets` (envuelve el retrieval híbrido + reranking de S9–S10, con
+  validación de sectores y recuperación acotada del filtro opcional) y `calculate_estimate` (determinista: mediana + 15 %, en horas,
+  sobre las horas canónicas del ledger de referencias de la ejecución; un componente sin referencias es `unbudgeted`, nunca cero).
+- **Complexity Router** (`complexity_router.py`): clasificador `gpt-5-mini` que extrae rasgos y el manifiesto de componentes; la
+  estrategia (`rag` o `agent`) la decide una regla determinista. No hay selector público.
+- **Conductor adaptativo** (`app/domain/adaptive_estimation.py`): delega en el agente o en el pipeline RAG desde
+  `POST /v1/estimate/from-transcript`, `EstimationPipeline.run` y `SessionEstimationService.draft`; la proyección a EUR y semanas es
+  determinista (`estimate_projection.py`) y una estimación incompleta usa la abstención vigente. **`ADAPTIVE_ESTIMATION_ENABLED=false`
+  por defecto**: sin activarlo rige el camino CAG anterior.
+
+**Evidencia.** *Real (aislada, datos académicos):* transcripción simple, 5 ejecuciones con `gpt-5-mini` (10.2); transcripción compleja,
+1 ejecución con `gpt-5` medium (10.3), traza en [`docs/session-12/trace-complex-gpt5.md`](docs/session-12/trace-complex-gpt5.md) (JSON
+original sanitizado junto a ella); router, 42 clasificaciones con PASS (10.7); Structured Outputs estricto de `gpt-5-mini` (10.1).
+*Offline (dobles):* resto de la suite (más de 2 800 pruebas). Detalle y limitaciones en `openspec/changes/archive/*session-12-estimation-agent/verification.md`.
+
+**Reproducir la demostración académica** (cuesta dinero; necesita la autorización local del propietario fuera del repositorio, el
+esquema está en `app/foundation/llm/campaign.py::CampaignAuthorization`):
+
+```bash
+MODE=real PROJECT=verify-s11<nombre> RUN=<run> S12_AUTH_FILE=<autorizacion.json> S12_DATA_CONTEXT=academic \
+S12_AUTH_REFERENCE=<referencia> S12_REAL_EVALUATION=I_ACKNOWLEDGE_BILLABLE_CALLS EVAL_SEND_TEMPERATURE=false EVAL_LLM_RETRIES=0 \
+bash verification/verify-ragas-s11.sh s12-academic-final      # una sola ejecución; el arnés la rechaza si se repite
+python3 scripts/render_trace_s12.py --result <run>/s12-10.3-academic/result-10.3.json --out-dir docs/session-12
+```
+Sin gasto: `scripts/run_agent_s12.py --stub` ejecuta el conductor con dobles (prueba contratos de ingeniería, no calidad semántica).
+
+**Limitaciones conocidas.** No hay validación real extremo a extremo React→Go→Python. El agente y el router no están evaluados para
+generalizar (un caso complejo; 14 casos sintéticos con correspondencia por palabras clave). El corpus (15 presupuestos) no cubre SAP ni
+aplicaciones móviles: esos componentes quedan `unbudgeted`. La tarea 1.4 (relevancia del retrieval híbrido + reranking) **sigue en FAIL
+semántico** y no está resuelta. El trabajo pendiente está en [`ROADMAP.md`](../ROADMAP.md).

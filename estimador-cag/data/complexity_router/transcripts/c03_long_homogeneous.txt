@@ -1,0 +1,27 @@
+Reunión de descubrimiento — Proyecto "Motor de reservas"
+Cliente: Elena Cabrera (Directora de Producto, Hoteles Costa Norte)
+Consultor: equipo de estimación
+
+[00:00:12] Elena: Necesitamos un motor de reservas propio para nuestras doce propiedades. Es una sola aplicación de servidor: no queremos tocar la web pública ni el sistema de contabilidad, solo el motor.
+
+[00:01:05] Consultor: ¿Qué debe hacer exactamente el motor?
+
+[00:01:15] Elena: Gestionar la disponibilidad por tipo de habitación y por noche, con reglas de estancia mínima, bloqueos de mantenimiento y sobreventa controlada del cinco por ciento. Debe calcular tarifas con temporadas, descuentos por estancia larga, suplementos por persona extra y políticas de cancelación distintas según la tarifa.
+
+[00:03:30] Elena: Las reservas pasan por estados: solicitada, confirmada, con depósito, cancelada, no presentado y finalizada. Cada transición dispara reglas: por ejemplo, una cancelación fuera de plazo genera una penalización que hay que calcular y registrar.
+
+[00:05:10] Consultor: ¿Hay pagos?
+
+[00:05:18] Elena: El motor solo registra el estado del pago y el importe de depósito; la pasarela la gestiona otra herramienta que ya tenemos y que llama a nuestra API. Lo único que hacemos es exponer la API de reservas y recibir esas notificaciones.
+
+[00:07:40] Elena: Sobre el modelo de datos: propiedades, tipos de habitación, inventario diario, tarifas, reservas, huéspedes y un histórico de cambios de cada reserva para auditoría. Queremos poder reconstruir cómo estaba una reserva en cualquier fecha.
+
+[00:10:02] Consultor: ¿Volúmenes?
+
+[00:10:10] Elena: Unas ochocientas mil reservas al año, con picos de cuarenta peticiones por segundo en campañas. La disponibilidad se consulta mucho más de lo que se reserva, así que hay que pensar en caché de consultas y en concurrencia para no vender dos veces la misma habitación.
+
+[00:13:20] Elena: Tecnología: el equipo trabaja en Java con Spring y PostgreSQL. Preferimos mensajería interna con Kafka para los eventos de reserva, pero eso es un detalle interno del mismo servicio.
+
+[00:15:45] Consultor: Entonces es un único componente: el motor de reservas con su API, reglas de tarifas y disponibilidad, y su histórico.
+
+[00:15:55] Elena: Correcto. Una pieza, bien hecha. Necesitamos una estimación de esfuerzo para el comité del mes que viene.

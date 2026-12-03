@@ -63,6 +63,38 @@ services:
         condition: service_healthy
     networks: [service-net, ai-data-net]
 
+  # Upstream de la fase 9 (estimación adaptativa): FastAPI real con clasificador, agente, recuperación y generadores simulados.
+  ia-adaptive:
+    image: ${VERIFY_API_IMAGE:-estimador-cag:test}
+    pull_policy: never
+    profiles: ["e2e-adaptive"]
+    working_dir: /app
+    volumes:
+      - type: bind
+        source: ./estimador-cag
+        target: /app
+        read_only: true
+      - type: bind
+        source: ./.verification/cache/cl100k_base.tiktoken
+        target: /opt/tiktoken-cache/9b5ad71b2ce5302211f9c61530b329a4922fc6a4
+        read_only: true
+    environment:
+      LLM_PROVIDER: openai
+      OPENAI_API_KEY: sk-test-dummy
+      TIKTOKEN_CACHE_DIR: /opt/tiktoken-cache
+      TEST_DATABASE_URL: postgresql+asyncpg://estimator:${POSTGRES_PASSWORD:-estimator-dev}@postgres:5432/estimator
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["python", "-m", "uvicorn", "tests.adaptive_fixture:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [service-net, ai-data-net]
+
   e2e:
     <<: *tool
     profiles: ["e2e"]
@@ -71,6 +103,7 @@ services:
       CLIENT: http://estimator-web-react:8080
       SIM: http://openai-fake:8080
       FIXTURE: http://ia-fixture:8000
+      ADAPTIVE: http://ia-adaptive:8000
     volumes:
       - ./verification:/tools:ro
       - ./.verification/fixtures:/fixtures:ro

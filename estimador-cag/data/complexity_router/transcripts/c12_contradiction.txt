@@ -1,0 +1,12 @@
+Reunión de descubrimiento — Proyecto "Aplicación de gestión de taller"
+Cliente: Nicolás Prado (Gerente, Talleres Prado)
+
+[00:00:15] Nicolás: Queremos una aplicación web sencilla para gestionar las órdenes de reparación del taller. Solo web, nada más. Es lo único que necesitamos.
+
+[00:02:10] Consultor: Entendido: una aplicación web.
+
+[00:04:50] Nicolás: Bueno, ahora que lo pienso, los mecánicos también necesitan una app móvil para registrar fotos del vehículo en el foso, sin conexión. Y dirección querrá un panel de analítica con tiempos de reparación y rentabilidad por cliente.
+
+[00:05:30] Consultor: Entonces contradice lo que dijo al principio: ¿sigue siendo solo la web?
+
+[00:05:36] Nicolás: No, olvidad lo de "solo web". Son tres cosas: la web de gestión, la app móvil de los mecánicos y el panel de analítica, y quiero verlas estimadas por separado.

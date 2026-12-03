@@ -1,0 +1,773 @@
+{
+  "cases": [
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": null,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "gpt-4o-mini",
+          "provider": "openai",
+          "request_cost_usd": null,
+          "usage": {
+            "input_tokens": 400,
+            "output_tokens": 150,
+            "total_tokens": 550
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 85,
+          "out_of_scope": false,
+          "phases": [
+            {
+              "cost_eur": 5760.0,
+              "description": "Marketplace de pagos",
+              "duration_weeks": 2.4,
+              "name": "Pagos"
+            }
+          ],
+          "summary": "Estimación orientativa de 1 módulos a partir de 1 referencias históricas citadas. Esfuerzo total: 96 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1.",
+          "total_cost_eur": 5760.0,
+          "total_duration_weeks": 2.4
+        }
+      },
+      "kind": "estimate",
+      "name": "rag_grounded",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 85,
+        "out_of_scope": false,
+        "phases": [
+          {
+            "cost_eur": 5760.0,
+            "description": "Marketplace de pagos",
+            "duration_weeks": 2.4,
+            "name": "Pagos"
+          }
+        ],
+        "summary": "Estimación orientativa de 1 módulos a partir de 1 referencias históricas citadas. Esfuerzo total: 96 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1.",
+        "total_cost_eur": 5760.0,
+        "total_duration_weeks": 2.4
+      },
+      "kind": "sse_result",
+      "name": "rag_grounded"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": null,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "gpt-4o-mini",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": null,
+        "usage": {
+          "input_tokens": 400,
+          "output_tokens": 150,
+          "total_tokens": 550
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "rag_grounded"
+    },
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": 0.01975,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "gpt-5",
+          "provider": "openai",
+          "request_cost_usd": 0.01975,
+          "usage": {
+            "input_tokens": 3400,
+            "output_tokens": 1650,
+            "total_tokens": 5050
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 65,
+          "out_of_scope": false,
+          "phases": [
+            {
+              "cost_eur": 72108.0,
+              "description": "Scope of the business backend.",
+              "duration_weeks": 30.0,
+              "name": "Business backend"
+            },
+            {
+              "cost_eur": 34500.0,
+              "description": "Scope of the sap integration.",
+              "duration_weeks": 14.4,
+              "name": "SAP integration"
+            },
+            {
+              "cost_eur": 27600.0,
+              "description": "Scope of the mobile application.",
+              "duration_weeks": 11.5,
+              "name": "Mobile application"
+            },
+            {
+              "cost_eur": 4830.0,
+              "description": "Scope of the analytics dashboard.",
+              "duration_weeks": 2.0,
+              "name": "Analytics dashboard"
+            }
+          ],
+          "summary": "Estimación orientativa de 4 componentes a partir de 8 referencias históricas del corpus (mediana de las horas de cada componente más un 15 % de contingencia, aplicado una sola vez). Esfuerzo total: 2317.3 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1, 2, 3, 4, 10, 11, 20, 21.",
+          "total_cost_eur": 139038.0,
+          "total_duration_weeks": 57.9
+        }
+      },
+      "kind": "estimate",
+      "name": "agent_grounded",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 65,
+        "out_of_scope": false,
+        "phases": [
+          {
+            "cost_eur": 72108.0,
+            "description": "Scope of the business backend.",
+            "duration_weeks": 30.0,
+            "name": "Business backend"
+          },
+          {
+            "cost_eur": 34500.0,
+            "description": "Scope of the sap integration.",
+            "duration_weeks": 14.4,
+            "name": "SAP integration"
+          },
+          {
+            "cost_eur": 27600.0,
+            "description": "Scope of the mobile application.",
+            "duration_weeks": 11.5,
+            "name": "Mobile application"
+          },
+          {
+            "cost_eur": 4830.0,
+            "description": "Scope of the analytics dashboard.",
+            "duration_weeks": 2.0,
+            "name": "Analytics dashboard"
+          }
+        ],
+        "summary": "Estimación orientativa de 4 componentes a partir de 8 referencias históricas del corpus (mediana de las horas de cada componente más un 15 % de contingencia, aplicado una sola vez). Esfuerzo total: 2317.3 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1, 2, 3, 4, 10, 11, 20, 21.",
+        "total_cost_eur": 139038.0,
+        "total_duration_weeks": 57.9
+      },
+      "kind": "sse_result",
+      "name": "agent_grounded"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": 0.01975,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "gpt-5",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": 0.01975,
+        "usage": {
+          "input_tokens": 3400,
+          "output_tokens": 1650,
+          "total_tokens": 5050
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "agent_grounded"
+    },
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": null,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "gpt-5",
+          "provider": "openai",
+          "request_cost_usd": null,
+          "usage": {
+            "input_tokens": 3400,
+            "output_tokens": 1650,
+            "total_tokens": 5050
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 40,
+          "out_of_scope": false,
+          "phases": [
+            {
+              "cost_eur": 72108.0,
+              "description": "Scope of the business backend.",
+              "duration_weeks": 30.0,
+              "name": "Business backend"
+            },
+            {
+              "cost_eur": 34500.0,
+              "description": "Scope of the sap integration.",
+              "duration_weeks": 14.4,
+              "name": "SAP integration"
+            },
+            {
+              "cost_eur": 27600.0,
+              "description": "Scope of the mobile application.",
+              "duration_weeks": 11.5,
+              "name": "Mobile application"
+            },
+            {
+              "cost_eur": 4830.0,
+              "description": "Scope of the analytics dashboard.",
+              "duration_weeks": 2.0,
+              "name": "Analytics dashboard"
+            }
+          ],
+          "summary": "Estimación orientativa de 4 componentes a partir de 8 referencias históricas del corpus (mediana de las horas de cada componente más un 15 % de contingencia, aplicado una sola vez). Esfuerzo total: 2317.3 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1, 2, 3, 4, 10, 11, 20, 21.",
+          "total_cost_eur": 139038.0,
+          "total_duration_weeks": 57.9
+        }
+      },
+      "kind": "estimate",
+      "name": "agent_degraded_by_gate",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 40,
+        "out_of_scope": false,
+        "phases": [
+          {
+            "cost_eur": 72108.0,
+            "description": "Scope of the business backend.",
+            "duration_weeks": 30.0,
+            "name": "Business backend"
+          },
+          {
+            "cost_eur": 34500.0,
+            "description": "Scope of the sap integration.",
+            "duration_weeks": 14.4,
+            "name": "SAP integration"
+          },
+          {
+            "cost_eur": 27600.0,
+            "description": "Scope of the mobile application.",
+            "duration_weeks": 11.5,
+            "name": "Mobile application"
+          },
+          {
+            "cost_eur": 4830.0,
+            "description": "Scope of the analytics dashboard.",
+            "duration_weeks": 2.0,
+            "name": "Analytics dashboard"
+          }
+        ],
+        "summary": "Estimación orientativa de 4 componentes a partir de 8 referencias históricas del corpus (mediana de las horas de cada componente más un 15 % de contingencia, aplicado una sola vez). Esfuerzo total: 2317.3 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1, 2, 3, 4, 10, 11, 20, 21.",
+        "total_cost_eur": 139038.0,
+        "total_duration_weeks": 57.9
+      },
+      "kind": "sse_result",
+      "name": "agent_degraded_by_gate"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": null,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "gpt-5",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": null,
+        "usage": {
+          "input_tokens": 3400,
+          "output_tokens": 1650,
+          "total_tokens": 5050
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "agent_degraded_by_gate"
+    },
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": 0.01975,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "gpt-5",
+          "provider": "openai",
+          "request_cost_usd": 0.01975,
+          "usage": {
+            "input_tokens": 3400,
+            "output_tokens": 1650,
+            "total_tokens": 5050
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 10,
+          "out_of_scope": true,
+          "phases": [
+            {
+              "cost_eur": 0.0,
+              "description": "Out of scope: no hay referencias históricas utilizables para ningún componente (Business backend, SAP integration, Mobile application, Analytics dashboard). Su esfuerzo es desconocido (no es cero) y no está estimado.",
+              "duration_weeks": 1.0,
+              "name": "No estimable"
+            }
+          ],
+          "summary": "Out of scope: no hay referencias históricas utilizables para ningún componente (Business backend, SAP integration, Mobile application, Analytics dashboard). Su esfuerzo es desconocido (no es cero) y no está estimado.",
+          "total_cost_eur": 0.0,
+          "total_duration_weeks": 1.0
+        }
+      },
+      "kind": "estimate",
+      "name": "agent_abstention_no_references",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 10,
+        "out_of_scope": true,
+        "phases": [
+          {
+            "cost_eur": 0.0,
+            "description": "Out of scope: no hay referencias históricas utilizables para ningún componente (Business backend, SAP integration, Mobile application, Analytics dashboard). Su esfuerzo es desconocido (no es cero) y no está estimado.",
+            "duration_weeks": 1.0,
+            "name": "No estimable"
+          }
+        ],
+        "summary": "Out of scope: no hay referencias históricas utilizables para ningún componente (Business backend, SAP integration, Mobile application, Analytics dashboard). Su esfuerzo es desconocido (no es cero) y no está estimado.",
+        "total_cost_eur": 0.0,
+        "total_duration_weeks": 1.0
+      },
+      "kind": "sse_result",
+      "name": "agent_abstention_no_references"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": 0.01975,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "gpt-5",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": 0.01975,
+        "usage": {
+          "input_tokens": 3400,
+          "output_tokens": 1650,
+          "total_tokens": 5050
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "agent_abstention_no_references"
+    },
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": 0.01975,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "gpt-5",
+          "provider": "openai",
+          "request_cost_usd": 0.01975,
+          "usage": {
+            "input_tokens": 3400,
+            "output_tokens": 1650,
+            "total_tokens": 5050
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 10,
+          "out_of_scope": true,
+          "phases": [
+            {
+              "cost_eur": 0.0,
+              "description": "Out of scope: estimación incompleta: sin referencias históricas utilizables para SAP integration. Su esfuerzo es desconocido (no es cero) y no está estimado. Subtotal conocido de referencia, NO es el total del proyecto: 1742.3 h en 3 de 4 componentes.",
+              "duration_weeks": 1.0,
+              "name": "No estimable"
+            }
+          ],
+          "summary": "Out of scope: estimación incompleta: sin referencias históricas utilizables para SAP integration. Su esfuerzo es desconocido (no es cero) y no está estimado. Subtotal conocido de referencia, NO es el total del proyecto: 1742.3 h en 3 de 4 componentes.",
+          "total_cost_eur": 0.0,
+          "total_duration_weeks": 1.0
+        }
+      },
+      "kind": "estimate",
+      "name": "agent_partial_as_abstention",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 10,
+        "out_of_scope": true,
+        "phases": [
+          {
+            "cost_eur": 0.0,
+            "description": "Out of scope: estimación incompleta: sin referencias históricas utilizables para SAP integration. Su esfuerzo es desconocido (no es cero) y no está estimado. Subtotal conocido de referencia, NO es el total del proyecto: 1742.3 h en 3 de 4 componentes.",
+            "duration_weeks": 1.0,
+            "name": "No estimable"
+          }
+        ],
+        "summary": "Out of scope: estimación incompleta: sin referencias históricas utilizables para SAP integration. Su esfuerzo es desconocido (no es cero) y no está estimado. Subtotal conocido de referencia, NO es el total del proyecto: 1742.3 h en 3 de 4 componentes.",
+        "total_cost_eur": 0.0,
+        "total_duration_weeks": 1.0
+      },
+      "kind": "sse_result",
+      "name": "agent_partial_as_abstention"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": 0.01975,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "gpt-5",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": 0.01975,
+        "usage": {
+          "input_tokens": 3400,
+          "output_tokens": 1650,
+          "total_tokens": 5050
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "agent_partial_as_abstention"
+    },
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": 0.001,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "cls-model",
+          "provider": "openai",
+          "request_cost_usd": 0.001,
+          "usage": {
+            "input_tokens": 400,
+            "output_tokens": 150,
+            "total_tokens": 550
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 10,
+          "out_of_scope": true,
+          "phases": [
+            {
+              "cost_eur": 0.0,
+              "description": "Out of scope: the description does not contain an estimable scope, so nothing was estimated. This is not an estimate of zero effort and no cost or duration is implied.",
+              "duration_weeks": 1.0,
+              "name": "No estimable"
+            }
+          ],
+          "summary": "Out of scope: the description does not contain an estimable scope, so nothing was estimated. This is not an estimate of zero effort and no cost or duration is implied.",
+          "total_cost_eur": 0.0,
+          "total_duration_weeks": 1.0
+        }
+      },
+      "kind": "estimate",
+      "name": "no_scope",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 10,
+        "out_of_scope": true,
+        "phases": [
+          {
+            "cost_eur": 0.0,
+            "description": "Out of scope: the description does not contain an estimable scope, so nothing was estimated. This is not an estimate of zero effort and no cost or duration is implied.",
+            "duration_weeks": 1.0,
+            "name": "No estimable"
+          }
+        ],
+        "summary": "Out of scope: the description does not contain an estimable scope, so nothing was estimated. This is not an estimate of zero effort and no cost or duration is implied.",
+        "total_cost_eur": 0.0,
+        "total_duration_weeks": 1.0
+      },
+      "kind": "sse_result",
+      "name": "no_scope"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": 0.001,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "cls-model",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": 0.001,
+        "usage": {
+          "input_tokens": 400,
+          "output_tokens": 150,
+          "total_tokens": 550
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "no_scope"
+    },
+    {
+      "body": {
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 7,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": null,
+          "finish_reason": "stop",
+          "latency_ms": 0,
+          "model": "gpt-4o-mini",
+          "provider": "openai",
+          "request_cost_usd": null,
+          "usage": {
+            "input_tokens": 400,
+            "output_tokens": 150,
+            "total_tokens": 550
+          }
+        },
+        "prompt_version": "v3",
+        "result": {
+          "confidence_pct": 10,
+          "out_of_scope": true,
+          "phases": [
+            {
+              "cost_eur": 0.0,
+              "description": "Out of scope: estimación incompleta: sin respaldo histórico para Pagos: Unsupported extra. Su esfuerzo es desconocido (no es cero) y no está estimado.",
+              "duration_weeks": 1.0,
+              "name": "No estimable"
+            }
+          ],
+          "summary": "Out of scope: estimación incompleta: sin respaldo histórico para Pagos: Unsupported extra. Su esfuerzo es desconocido (no es cero) y no está estimado.",
+          "total_cost_eur": 0.0,
+          "total_duration_weeks": 1.0
+        }
+      },
+      "kind": "estimate",
+      "name": "rag_ungrounded_task_as_abstention",
+      "status": 200
+    },
+    {
+      "body": {
+        "confidence_pct": 10,
+        "out_of_scope": true,
+        "phases": [
+          {
+            "cost_eur": 0.0,
+            "description": "Out of scope: estimación incompleta: sin respaldo histórico para Pagos: Unsupported extra. Su esfuerzo es desconocido (no es cero) y no está estimado.",
+            "duration_weeks": 1.0,
+            "name": "No estimable"
+          }
+        ],
+        "summary": "Out of scope: estimación incompleta: sin respaldo histórico para Pagos: Unsupported extra. Su esfuerzo es desconocido (no es cero) y no está estimado.",
+        "total_cost_eur": 0.0,
+        "total_duration_weeks": 1.0
+      },
+      "kind": "sse_result",
+      "name": "rag_ungrounded_task_as_abstention"
+    },
+    {
+      "body": {
+        "cache_hit": false,
+        "cache_source": "none",
+        "estimated_cost_usd": null,
+        "estimation_id": 7,
+        "finish_reason": "stop",
+        "latency_ms": 0,
+        "model": "gpt-4o-mini",
+        "prompt_version": "v3",
+        "provider": "openai",
+        "request_cost_usd": null,
+        "usage": {
+          "input_tokens": 400,
+          "output_tokens": 150,
+          "total_tokens": 550
+        }
+      },
+      "kind": "sse_metadata",
+      "name": "rag_ungrounded_task_as_abstention"
+    },
+    {
+      "body": {
+        "audience": "default",
+        "audience_rule": "no_match",
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 9,
+        "max_turns": 6,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": 0.02075,
+          "finish_reason": "unknown",
+          "latency_ms": 0,
+          "model": "gpt-5",
+          "provider": "openai",
+          "request_cost_usd": 0.02075,
+          "usage": {
+            "input_tokens": 3500,
+            "output_tokens": 1700,
+            "total_tokens": 5200
+          }
+        },
+        "project_metadata": {
+          "agreed_scope": null,
+          "assumed_team_size": null,
+          "mentioned_technologies": [],
+          "project_name": null
+        },
+        "prompt_version": "v4",
+        "result": {
+          "confidence_pct": 65,
+          "out_of_scope": false,
+          "phases": [
+            {
+              "cost_eur": 72108.0,
+              "description": "Scope of the business backend.",
+              "duration_weeks": 30.0,
+              "name": "Business backend"
+            },
+            {
+              "cost_eur": 34500.0,
+              "description": "Scope of the sap integration.",
+              "duration_weeks": 14.4,
+              "name": "SAP integration"
+            },
+            {
+              "cost_eur": 27600.0,
+              "description": "Scope of the mobile application.",
+              "duration_weeks": 11.5,
+              "name": "Mobile application"
+            },
+            {
+              "cost_eur": 4830.0,
+              "description": "Scope of the analytics dashboard.",
+              "duration_weeks": 2.0,
+              "name": "Analytics dashboard"
+            }
+          ],
+          "summary": "Estimación orientativa de 4 componentes a partir de 8 referencias históricas del corpus (mediana de las horas de cada componente más un 15 % de contingencia, aplicado una sola vez). Esfuerzo total: 2317.3 h. Supuestos de proyección del entorno académico, no tarifas comerciales: 60 EUR/h, 1 FTE y 40 h/semana por FTE; la duración es nominal (horas entre capacidad semanal), no un calendario. Referencias: 1, 2, 3, 4, 10, 11, 20, 21.",
+          "total_cost_eur": 139038.0,
+          "total_duration_weeks": 57.9
+        },
+        "session_id": "6f1c2c1e-6d0a-4a5e-9c1a-0d6f5b1f4a10",
+        "turn_count": 1
+      },
+      "kind": "turn",
+      "name": "agent_grounded",
+      "status": 200
+    },
+    {
+      "body": {
+        "audience": "default",
+        "audience_rule": "no_match",
+        "cache_source": "none",
+        "cached": false,
+        "estimation_id": 9,
+        "max_turns": 6,
+        "metrics": {
+          "cache_hit": false,
+          "estimated_cost_usd": 0.002,
+          "finish_reason": "unknown",
+          "latency_ms": 0,
+          "model": "cls-model",
+          "provider": "openai",
+          "request_cost_usd": 0.002,
+          "usage": {
+            "input_tokens": 500,
+            "output_tokens": 200,
+            "total_tokens": 700
+          }
+        },
+        "project_metadata": {
+          "agreed_scope": null,
+          "assumed_team_size": null,
+          "mentioned_technologies": [],
+          "project_name": null
+        },
+        "prompt_version": "v4",
+        "result": {
+          "confidence_pct": 10,
+          "out_of_scope": true,
+          "phases": [
+            {
+              "cost_eur": 0.0,
+              "description": "Out of scope: the description does not contain an estimable scope, so nothing was estimated. This is not an estimate of zero effort and no cost or duration is implied.",
+              "duration_weeks": 1.0,
+              "name": "No estimable"
+            }
+          ],
+          "summary": "Out of scope: the description does not contain an estimable scope, so nothing was estimated. This is not an estimate of zero effort and no cost or duration is implied.",
+          "total_cost_eur": 0.0,
+          "total_duration_weeks": 1.0
+        },
+        "session_id": "6f1c2c1e-6d0a-4a5e-9c1a-0d6f5b1f4a10",
+        "turn_count": 1
+      },
+      "kind": "turn",
+      "name": "no_scope",
+      "status": 200
+    },
+    {
+      "body": {
+        "detail": "Adaptive estimation failed"
+      },
+      "kind": "error",
+      "name": "controlled_error",
+      "status": 502
+    },
+    {
+      "body": {
+        "message": "Adaptive estimation failed",
+        "status_code": 502
+      },
+      "kind": "sse_error",
+      "name": "controlled_error"
+    }
+  ],
+  "session_id": "6f1c2c1e-6d0a-4a5e-9c1a-0d6f5b1f4a10"
+}

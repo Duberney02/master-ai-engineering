@@ -13,6 +13,11 @@ import structlog
 from fastapi import HTTPException
 
 from app.config import Settings
+from app.domain.adaptive_estimation import (
+    AdaptiveEstimationConductor,
+    make_adaptive_result_key,
+    within_deadline,
+)
 from app.domain.schemas import CacheSource, CallMetrics, EstimationRequest, EstimationResult, StreamUsage
 from app.domain.validation import (
     ResultValidationError,
@@ -89,8 +94,13 @@ class EstimationPipeline:
         exact_cache: EstimationCache | None = None,
         semantic_cache: SemanticCache | None = None,
         generate: Generator | None = None,
+        adaptive: AdaptiveEstimationConductor | None = None,
     ):
         self.settings = settings
+        self._adaptive = adaptive
+        # Deadline taken by `check_input` at the entry of a streamed request, handed to the `run` that follows (one
+        # pipeline instance serves one request).
+        self._entry_deadline: float | None = None
         self.guardrails = guardrails or InputGuardrails(settings)
         self.exact_cache = exact_cache or EstimationCache(settings)
         self.semantic_cache = semantic_cache or SemanticCache(settings)
@@ -105,19 +115,42 @@ class EstimationPipeline:
             )
 
     async def check_input(self, request: EstimationRequest, prompt_version: str) -> None:
-        """Versión y guardrails; el stream lo ejecuta antes de abrir la respuesta."""
+        """Versión y guardrails; el stream lo ejecuta antes de abrir la respuesta.
+
+        Con el conductor adaptativo los guardrails (incluida la moderación, que llama a la red) cuentan dentro del
+        plazo de
+        la solicitud, que empieza aquí; `run` lo reutiliza sin reiniciarlo."""
         self.validate_version(prompt_version)
-        await self.guardrails.check(request)
+        if self._adaptive is None:
+            await self.guardrails.check(request)
+            return
+        # The signature is unchanged on purpose (subclasses and test doubles override it): the deadline travels in the
+        # instance, taken now for a streamed request or handed over by `run`.
+        deadline_at = self._entry_deadline or self._adaptive.start_deadline()
+        self._entry_deadline = deadline_at
+        await within_deadline(self.guardrails.check(request), deadline_at)
 
     async def run(
         self, request: EstimationRequest, prompt_version: str, *, input_checked: bool = False
     ) -> PipelineOutcome:
         started = time.monotonic()
+        # One budget from the entry of the request: guardrails and cache lookups count too (adaptive path only).
+        deadline_at = None
+        if self._adaptive is not None:
+            # A streamed request already took its deadline in `check_input`: reuse it, never restart it.
+            deadline_at = (self._entry_deadline if input_checked else None) or self._adaptive.start_deadline()
+            self._entry_deadline = None
         if not input_checked:
+            self._entry_deadline = deadline_at
             await self.check_input(request, prompt_version)
+            self._entry_deadline = None
 
         # Los modelos en runtime se resuelven una vez por solicitud: la clave y la caché semántica usan el mismo modelo.
         settings = await effective_settings(self.settings)
+        if self._adaptive is not None:
+            adaptive_outcome = await self._run_adaptive(request, prompt_version, started, deadline_at)
+            if adaptive_outcome is not None:
+                return adaptive_outcome
         model = settings.effective_model()
         key = make_result_key(request, prompt_version, settings.llm_provider, model)
         raw = await self.exact_cache.get(key)
@@ -135,6 +168,61 @@ class EstimationPipeline:
         entry = CachedEstimation(result=outcome.result, model=outcome.model, provider=outcome.provider)
         await self.exact_cache.set(key, entry.model_dump(mode="json"))
         await self.semantic_cache.store(request, prompt_version, entry)
+        return outcome
+
+    async def _run_adaptive(
+        self, request: EstimationRequest, prompt_version: str, started: float, deadline_at: float | None = None
+    ) -> PipelineOutcome | None:
+        """Adaptive conductor (Session 12) for ELIGIBLE requests; `None` means "follow the historical path".
+
+        Guardrails already ran. The cache space is its own (configuration namespace in the key; there is no semantic
+        layer), a hit runs no classification or loop, and only complete, non-abstaining results are stored.
+        A failure is never turned into the historical path."""
+        conductor = self._adaptive
+        eligibility = conductor.check_eligibility(
+            description_chars=len(request.description),
+            has_reference_projects=bool(request.reference_projects),
+            detail_level=request.detail_level,
+            output_format=request.output_format,
+        )
+        if not eligibility.eligible:
+            conductor.record_legacy(eligibility.reason)
+            return None
+        namespace = await conductor.namespace()
+        key = make_adaptive_result_key(request, prompt_version, namespace)
+        raw = await self.exact_cache.get(key)
+        entry = self._valid(CachedEstimation.parse(raw) if raw is not None else None)
+        if entry is not None:
+            conductor.record_cache_hit("exact", strategy=entry.strategy)
+            return self._cached(entry, prompt_version, started, "exact")
+        # The semantic cache is deliberately NOT used on the adaptive path: a high similarity between two descriptions
+        # does not guarantee the same scope (one more or one fewer component, another integration), and the lookup would
+        # run before the router could see the scope. Only the exact cache (full-request key) serves adaptive results.
+
+        run = await conductor.run(request.description, project=True, deadline_at=deadline_at)
+        outcome = PipelineOutcome(
+            result=run.result,
+            prompt_version=prompt_version,
+            cached=False,
+            model=run.model,
+            provider=run.provider,
+            input_tokens=run.input_tokens,
+            output_tokens=run.output_tokens,
+            latency_ms=int((time.monotonic() - started) * 1000),
+            attempts=sum(stage.calls for stage in run.usage_by_stage),
+            completion_cache_hit=False,
+            estimated_cost_usd=run.cost_usd,
+            request_cost_usd=run.cost_usd,
+        )
+        if run.cacheable:
+            entry = CachedEstimation(
+                result=run.result,
+                model=f"adaptive:{namespace[:16]}",
+                provider=run.provider,
+                strategy=run.strategy,
+                executed_model=run.model,
+            )
+            await self.exact_cache.set(key, entry.model_dump(mode="json"))
         return outcome
 
     @staticmethod
@@ -156,7 +244,7 @@ class EstimationPipeline:
             prompt_version=prompt_version,
             cached=True,
             cache_source=source,
-            model=entry.model,
+            model=entry.executed_model or entry.model,
             provider=entry.provider,
             latency_ms=int((time.monotonic() - started) * 1000),
         )

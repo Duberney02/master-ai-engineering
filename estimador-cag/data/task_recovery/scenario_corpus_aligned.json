@@ -1,0 +1,100 @@
+{
+ "_comment": "Corpus-aligned scenario with three strata, built from the vocabulary of the synthetic `historical_task` corpus (scripts/build_task_corpus.py, seed 90). `anchor` is a lexical regex over task name+description used ONLY to count, offline, how many corpus tasks share vocabulary with the task. A lexical count is NOT semantic relevance. Expected behaviors are HYPOTHESES for a future authorized demo, not results.",
+ "strata": {
+  "A": "grounded: client wording close to the corpus wording; the initial pass should not need recovery",
+  "B": "potentially recoverable: client wording far from the corpus wording but a comparable corpus template exists; a reformulation may succeed",
+  "C": "no coverage: no corpus vocabulary at all; correct behavior is abstention"
+ },
+ "modules": [
+  {
+   "name": "Security",
+   "tasks": [
+    {
+     "name": "OAuth2 / OIDC login",
+     "description": "Authorization-code flow with refresh tokens and session handling.",
+     "stratum": "A",
+     "anchor": "oauth2|oidc",
+     "reformulation": "OAuth2 OIDC login authorization-code refresh tokens"
+    },
+    {
+     "name": "Member sign-in with Google or Microsoft accounts",
+     "description": "Let members enter with the accounts they already have.",
+     "stratum": "B",
+     "anchor": "oauth2|oidc|\\bsso\\b|single sign-on",
+     "reformulation": "OAuth2 OIDC login authorization-code flow single sign-on"
+    }
+   ]
+  },
+  {
+   "name": "Reporting",
+   "tasks": [
+    {
+     "name": "BI dashboards",
+     "description": "Self-service dashboards and scheduled report delivery.",
+     "stratum": "A",
+     "anchor": "bi dashboards",
+     "reformulation": "BI dashboards self-service scheduled report delivery"
+    },
+    {
+     "name": "Weekly board numbers pack",
+     "description": "Numbers for the board every week, by plot and crop.",
+     "stratum": "B",
+     "anchor": "bi dashboards|scheduled report delivery",
+     "reformulation": "BI dashboards self-service scheduled report delivery"
+    }
+   ]
+  },
+  {
+   "name": "Integration",
+   "tasks": [
+    {
+     "name": "UAT & handover",
+     "description": "User-acceptance test rounds, training and documentation handover.",
+     "stratum": "A",
+     "anchor": "uat|handover",
+     "reformulation": "UAT handover user-acceptance training documentation"
+    },
+    {
+     "name": "Nightly spreadsheet synchronisation",
+     "description": "Keep the old spreadsheets and the new platform aligned every night.",
+     "stratum": "B",
+     "anchor": "etl|sync job",
+     "reformulation": "ETL data sync job scheduled extract-transform-load"
+    },
+    {
+     "name": "Text and email alerts to partners",
+     "description": "Warn partners when a delivery window changes.",
+     "stratum": "B",
+     "anchor": "email & sms|sms",
+     "reformulation": "Transactional email SMS templated multi-channel notifications"
+    }
+   ]
+  },
+  {
+   "name": "Agronomic domain",
+   "tasks": [
+    {
+     "name": "SIGPAC plot enclosure registry",
+     "description": "Registry of cadastral plots and SIGPAC enclosures per member.",
+     "stratum": "C",
+     "anchor": "sigpac|enclosure|cadastr|agronom|crop|vineyard|harvest",
+     "reformulation": "plot registry enclosures"
+    },
+    {
+     "name": "SAP IDoc and BAPI purchase-order integration",
+     "description": "Exchange purchase orders with SAP through IDoc and BAPI.",
+     "stratum": "C",
+     "anchor": "sap\\b|idoc|bapi",
+     "reformulation": "SAP IDoc BAPI purchase orders"
+    },
+    {
+     "name": "Phytosanitary treatment book",
+     "description": "Legal register of treatments with dose and safety period.",
+     "stratum": "C",
+     "anchor": "phytosanitary|pesticide|fitosanit|treatment",
+     "reformulation": "treatment register dose safety period"
+    }
+   ]
+  }
+ ]
+}

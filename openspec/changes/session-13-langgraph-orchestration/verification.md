@@ -292,3 +292,44 @@ Es evidencia **offline** (exportador en memoria); **no** sustituye a la traza re
 
 ### 8.4 Regresión
 `api-test` completo: **3034 passed, 8 skipped** (los 8 históricos); `api-lint` limpio; `openspec validate --all --strict` y `git diff --check` limpios. Limitación: la prueba TRACE usa un exportador en memoria; la correlación en el servicio real depende de la configuración de Logfire y se verifica en la campaña.
+
+
+## 9. Campaña real — ejecución 1 (2026-12-06, UTC) y parada por fuga de privacidad
+
+**Resultado: la campaña se detuvo tras la primera ejecución real.** La verificación de privacidad de la telemetría detectó una fuga (ver 9.4); según las condiciones de parada se deshabilitó la exportación y se detuvo el servicio a las 14:58:42 UTC. No se hizo la segunda ejecución ni se corrigió código. Ejecuciones reales del endpoint: **1 de 2**. Ingestas: **1**.
+
+### 9.1 Ingesta (única, facturable)
+`data/budgets_sample.json` (SHA-256 `64c2a2372a3cf30c55fcc8d7aaf04c73b9caea64dcb474348eeb6d5253970392`): 15 presupuestos → **52 chunks `budget_component`**, 15 documentos `historical_budget`, 1 536 dimensiones, 0 `historical_task`/transcripciones; `text-embedding-3-small`; 15 llamadas a embeddings, **4 126 tokens medidos** (≈ USD 0,0000825 a USD 0,02/M). Comando: `docker compose -p s13-campaign … exec -T estimador-cag python scripts/ingest_corpus.py --api http://127.0.0.1:8000`.
+
+### 9.2 Ejecución HTTP (transcripción `c02_academic_complex.txt`, SHA-256 `cc8cd536…303c35`)
+`POST /v1/estimate/from-transcript` sin `idempotency_key` → **HTTP 200** en 26,5 s (request ID `s13-campaign-run1`). El router eligió `strategy=agent` (sin forzarlo) y el motor fue `langgraph` (thread `860c576a-50e0-465e-a87b-f65599784bef`, `cache_hit=False`, modelo efectivo `gpt-5-mini-2025-08-07`, `store=False` explícito, `LLM_RETRIES=0`). Estado interno: **`needs_review`**; respuesta con el contrato vigente (`confidence=low`, `total_engineer_days=45,9` = subtotal conocido, no total).
+Resultado semántico (honesto, **no** certificación): 4 componentes detectados por el router (backend/API, integración SAP ERP, app móvil de repartidores, analítica/dashboards); **2 con referencias** (backend 24,4 d con 3 referencias; analítica 21,5 d con 3) y **2 sin presupuesto** (SAP y móvil: esfuerzo desconocido, no cero; el selector descartó todas las referencias recuperadas por no ser pertinentes). Búsquedas por componente: 5, 0, 3 y 3 resultados. Cobertura histórica insuficiente para SAP y móvil: el éxito de la orquestación no implica calidad de estimación ni suficiencia de evidencia.
+
+### 9.3 PostgreSQL (solo recuentos y metadatos)
+Hilo `860c576a…`: **7 checkpoints** (pasos −1…5; 1 `input`, 6 `loop`), **16 escrituras**, claves de metadatos `parents/source/step`; estado final recuperable: `status=needs_review`, resumen de requisitos presente, 4 componentes, **11 coincidencias (11 con procedencia)**, 6 referencias seleccionadas (3/0/0/3), 0 errores, 2 tareas con base y 2 sin ella, 6 citas. Un solo hilo en la base.
+
+### 9.4 Telemetría real y **fuga detectada**
+Con `LOGFIRE_EXPORT_ENABLED=true` y el token existente (sin errores de exportación en el log), la jerarquía real, capturada también en un sumidero OTLP local, fue: `POST /v1/estimate/from-transcript` (span `9167bbe8…`) ▸ `graph.run` (`4872d738…`) ▸ cinco `graph.node` (`extract_requirements`, `classify_components`, `search_budgets` 4 200 ms, `generate_estimate` 7 481 ms, `validate_and_consolidate`), **Trace ID `01a24bdbbea922ef3529cb3f08f7eb7f`**, todos hijos de `graph.run` (comprobado por `parent_id`). Copia saneada: `.verification/s13/real-run1-trace.sanitized.json` (ignorada por Git).
+**FUGA:** el span HTTP de FastAPI lleva el atributo `fastapi.arguments.values` con **el cuerpo de la petición completo (la transcripción)**, que se exportó a Logfire. El resto del análisis (credenciales, cabeceras, prompts, respuestas, texto de referencias, mensajes de excepción) salió limpio. **Causa:** `instrument_fastapi` registra por defecto los argumentos validados del endpoint; no se había configurado `request_attributes_mapper`. **Laguna de pruebas:** TRACE-09 y la sonda de observabilidad no comprobaban `fastapi.arguments.*` en el span HTTP de la aplicación real (reproducido offline después con la sonda TRACE: el atributo contiene el texto de la petición). Datos afectados: la transcripción **académica aprobada** (corpus sintético), en el proyecto Logfire `master-ai-engineering` del propietario, retención 30 días. **No se borró nada externo** (requiere autorización del propietario; el token es de escritura). Propuesta de corrección (pendiente de autorización): `instrument_fastapi(app, request_attributes_mapper=…)` que elimine `values`/`errors`, más una prueba que falle si el span HTTP contiene el cuerpo.
+
+### 9.5 Consumo (heurístico, calculado desde los tokens medidos; no es facturación del proveedor)
+| Etapa | Llamadas | Modelo | Tokens ent./sal. | Costo Standard (0,25/2,00) | Costo conservador (0,45/3,60) |
+|---|---|---|---|---|---|
+| Ingesta | 15 (embeddings) | text-embedding-3-small | 4 126 | 0,0000825 | 0,0000825 |
+| Clasificación | 1 | gpt-5-mini-2025-08-07 | 1 628 / 1 435 | 0,003277 | 0,005899 |
+| Embeddings de consulta | 4 | text-embedding-3-small | no medidos (≈ 400 est.) | ≈ 0,000008 | ≈ 0,000008 |
+| Selección | 1 | gpt-5-mini-2025-08-07 | 1 286 / 731 | 0,001784 | 0,003210 |
+| Juez / validación | 0 (gate apagado) | – | – | 0 | 0 |
+| **Total acumulado** | | | | **≈ 0,0051** | **≈ 0,0092** |
+Presupuesto autorizado USD 0,50 → saldo estimado ≈ USD 0,49. Cache hits: 0; reintentos: 0 (`LLM_RETRIES=0`). El nivel de servicio efectivo no aparece en los metadatos registrados (se envió Standard por omisión). Consumo desconocido: los tokens de los 4 embeddings de consulta (acotado).
+
+### 9.6 Estado de la matriz tras la campaña
+| ID | Estado | Nota |
+|---|---|---|
+| AC12 | **PENDING** | Jerarquía real verificada en el sumidero local; **falta verificar en el dashboard de Logfire** (token de escritura: no se puede consultar) y la traza exportada contiene la fuga de 9.4 |
+| AC13 | **FAIL** (antes PASS) | La telemetría real exportó el cuerpo de la petición (transcripción); se registra sin ocultarlo |
+| AC14 | **PENDING (revisión del propietario)** | Evidencia técnica obtenida (proveedor real, corpus indexado, endpoint, ruta compleja automática, grafo, checkpoints, consumo); no se declara PASS mientras exista la fuga de privacidad que contradice un requisito vigente |
+| AC01–AC11, AC15 | PASS (sin cambios) | La regresión offline no se alteró |
+
+### 9.7 Estado operativo
+Servicios `s13-campaign` detenidos con `stop` (volúmenes `s13-campaign_postgres_data` y `s13-campaign_redis_data` preservados, con el corpus y el hilo de checkpoints); exportación Logfire deshabilitada en el entorno de campaña; ningún proceso activo de campaña; `estimador-cag/.env` no se modificó (`LANGGRAPH_ORCHESTRATION_ENABLED=false`, `LOGFIRE_EXPORT_ENABLED=false`); imagen `estimador-cag:s13-campaign` aparte de `estimador-cag:latest`.

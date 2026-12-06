@@ -363,3 +363,58 @@ Además: `test_endpoint_arguments_are_not_recorded_but_safe_information_remains`
 **Regresión:** `api-test` **3048 passed, 8 skipped** (los 8 históricos), `api-lint` limpio, `openspec validate --all --strict` y `git diff --check` limpios; `test_s12_campaign.py:1271` sigue siendo la deuda preexistente acreditada.
 
 **Inventario de datos locales con la transcripción (sin imprimir contenido):** `…/scratchpad/campaign/otel/spans.jsonl` (600, 223 KB; atributo `fastapi.arguments.values` del span HTTP de la ejecución 1), directorio `campaign/` (700) y `campaign/otel/` (700); los volúmenes Docker `s13-campaign_postgres_data` (≈ 49 MB; el estado de los checkpoints incluye la transcripción de entrada) y `s13-campaign_redis_data` (la caché de respuestas del generador puede guardar prompts). `campaign.env` (600) contiene solo una clave local de acceso. Todos fuera del repositorio. **No se ha eliminado nada ni se afirma que los datos originales se hayan borrado**; se propone una política de eliminación específica (borrar `spans.jsonl`, y los hilos/claves de campaña al cerrar la revisión) para decidir aparte.
+
+
+## 11. Campaña real — ejecución 2 (última autorizada), 2026-12-06 15:50 UTC, sobre `e5f0425`
+
+**Gate previo superado:** rama `session-13/pre-work`, SHA `e5f04258d236485528ed078025dfda5c76550c21`, árbol limpio; imagen de campaña reconstruida aparte (`estimador-cag:s13-campaign`); stack `s13-campaign` sano y sin puertos publicados; **52 chunks `budget_component`** (15 documentos, 1 536 dim, índices HNSW `chunks_embedding_idx` y `chunks_embedding_halfvec_idx`), una única ingesta, 7 checkpoints del hilo de la ejecución 1 intactos; `gpt-5-mini` disponible (lo acreditó la propia llamada de negocio); cota conservadora de la ejecución ≈ USD 0,08 frente a un saldo ≈ 0,49. **Estrategia de caché:** `REDIS_URL` a la base lógica 1 (vacía), sin `FLUSH*` ni borrado de la base 0; `cache_hit=False` en las dos llamadas al proveedor y ninguna sirvió desde caché.
+
+### 11.1 Ejecución
+`POST /v1/estimate/from-transcript` (`c02_academic_complex.txt`, sin `idempotency_key`) → **HTTP 200**, 34,1 s, request ID `s13-campaign-run2`; el router eligió `agent` y el motor fue `langgraph` (thread **`e56f2172-0f46-40c0-9940-3172013bc7ac`**), `gpt-5-mini-2025-08-07`, `store=False`, `LLM_RETRIES=0`. Estado interno `needs_review`, `confidence=low`, subtotal conocido 24,4 d. Llamadas reales al proveedor: 2 de chat + 4 de embeddings (ninguna desde caché).
+
+### 11.2 Comparación objetiva de ambas ejecuciones (misma transcripción, corpus y configuración; el resultado distinto se conserva sin elegir el mejor)
+| | Ejecución 1 | Ejecución 2 |
+|---|---|---|
+| Thread / request | `860c576a…` / `s13-campaign-run1` | `e56f2172…` / `s13-campaign-run2` |
+| HTTP, duración | 200, 26,5 s | 200, 34,1 s |
+| Componentes detectados | 4 | 4 (nombres distintos: la clasificación no es determinista) |
+| Con referencias / sin presupuesto | 2 / 2 (backend y analítica) | **1 / 3** (solo backend) |
+| Resultados por búsqueda | 5, 0, 3, 3 | 5, 0, 2, 0 |
+| Referencias seleccionadas / coincidencias | 6 / 11 | 3 / 7 |
+| Subtotal conocido | 45,9 d | 24,4 d |
+| Estado / confianza | `needs_review` / low | `needs_review` / low |
+| Checkpoints / escrituras | 7 / 16 | 7 / 16 |
+| Tokens clasificación (ent./sal.) | 1 628 / 1 435 | 1 628 / 1 603 |
+| Tokens selección | 1 286 / 731 | 1 000 / 729 |
+La variación entre ejecuciones (el selector descartó más referencias y la recuperación devolvió menos resultados en el componente de analítica) muestra que el resultado semántico **no es estable**; no se acredita calidad de estimación ni suficiencia de evidencia. El éxito de la orquestación (grafo, checkpoints, trazabilidad, privacidad) es independiente de la calidad semántica.
+
+### 11.3 PostgreSQL (solo recuentos y metadatos)
+Hilo `e56f2172…`: 7 checkpoints (pasos −1…5), 16 escrituras, metadatos `parents/source/step`, estado final recuperable (`needs_review`, 4 componentes, **7 coincidencias con procedencia**, 3 referencias seleccionadas, 0 errores, 1 tarea con base y 3 sin ella). Dos hilos en la base (ejecuciones 1 y 2), independientes.
+
+### 11.4 Telemetría real (AC12) y privacidad del contenido exportado
+- **Jerarquía real** (sumidero OTLP local, misma cadena de procesadores que el exportador de Logfire): **Trace ID `01a24c0c56b4071e2ab349ef59949520`**; HTTP `POST /v1/estimate/from-transcript` (span `1ab3464bd481e151`, 34 125 ms) ▸ `graph.run` (`40edc1de17d7be72`, padre = HTTP, 12 959 ms) ▸ cinco nodos con padre `graph.run` (comprobado por `parent_id`): `extract_requirements` (`c3a68443…`, ~0 ms), `classify_components` (`4f8d0e95…`, ~0 ms), `search_budgets` (`5f5e505b…`, 2 033 ms), `generate_estimate` (`7bc3f87c…`, 10 888 ms), `validate_and_consolidate` (`b7ea9d05…`, 1 ms); 63 spans automáticos en la misma traza. Atributos de nodo: componentes, referencias y estado. Copia saneada duradera: `.verification/s13/real-run2-trace.sanitized.json` (ignorada por Git).
+- **Privacidad del contenido exportado** (79 spans del sumidero, todos los atributos y eventos): la transcripción real (68 fragmentos de 5 palabras sondeados), prompts, respuestas del proveedor, texto de referencias (68 fragmentos del corpus y marcadores), claves y token, cabeceras, `fastapi.arguments.*`, cuerpos, mensajes y trazas de excepción y parámetros SQL: **no aparece ninguno**. El span HTTP conserva `http.method`, `http.route`, `http.status_code` y `fastapi.route.name`; sin cadena de consulta.
+- **Logfire real:** la exportación estuvo habilitada solo durante la ejecución (apagada después); el log no registra errores de exportación, pero **no puedo consultar la traza remota (token de escritura) y la ausencia de errores no confirma la recepción**. Enlace: no disponible (se desconoce la URL de la organización). **El propietario debe verificar visualmente en el dashboard del proyecto `master-ai-engineering` la traza `01a24c0c56b4071e2ab349ef59949520` (≈ 2026-12-06 15:50 UTC; caduca ≈ 2027-01-05).** La traza de la ejecución 1 (`01a24bdb…`, con la fuga) se conserva hasta su expiración natural por decisión del propietario.
+
+### 11.5 Consumo acumulado (heurístico a partir de tokens medidos; no es facturación del proveedor)
+| Etapa | Llamadas | Standard (USD) | Conservador (USD) |
+|---|---|---|---|
+| Ingesta (embeddings) | 15 | 0,0000825 | 0,0000825 |
+| Ejecución 1: clasificación + selección | 2 | 0,00506 | 0,00911 |
+| Ejecución 2: clasificación (1 628/1 603) | 1 | 0,00361 | 0,00650 |
+| Ejecución 2: selección (1 000/729) | 1 | 0,00171 | 0,00307 |
+| Embeddings de consulta (8 llamadas en total; tokens no medidos, ≈ 400 por ejecución) | 8 | ≈ 0,00002 | ≈ 0,00002 |
+| Validación / juez | 0 | 0 | 0 |
+| **Acumulado** | | **≈ 0,0105** | **≈ 0,0188** |
+Presupuesto USD 0,50 → saldo ≈ 0,48. Ejecuciones reales del endpoint: **2 de 2 (agotadas)**; ingestas: 1. Cache hits: 0; reintentos: 0. Consumo desconocido: tokens de los embeddings de consulta (acotados).
+
+### 11.6 Matriz tras la campaña (el FAIL histórico de AC13 se conserva)
+| ID | Estado vigente | Historial / nota |
+|---|---|---|
+| AC12 | **PENDING** | Jerarquía y correlación reales verificadas localmente; falta la verificación visual del dashboard de Logfire (token de escritura) |
+| AC13 | **PENDIENTE DE REVISIÓN (remediación acreditada offline y en el sumidero local)** | **Historial: FAIL en la ejecución 1** (la transcripción se exportó a Logfire). Remediación: PRIV-01–10 PASS y contenido real de la ejecución 2 limpio; no se pasa a PASS por la incertidumbre sobre el contenido recibido remotamente |
+| AC14 | **PASS (orquestación)**, calidad semántica **no** acreditada | Proveedor real, corpus indexado, endpoint real, transcripción compleja aprobada, ruta compleja elegida por el router, grafo y cinco nodos reales, respuesta conforme al contrato, checkpoints reales, consumo registrado, evidencia correlacionada (2 ejecuciones); ambas `needs_review`/`low` con cobertura parcial |
+| AC01–AC11, AC15 | PASS | Regresión: 3048 passed / 8 skipped (históricos), Ruff y OpenSpec limpios |
+
+### 11.7 Estado operativo final
+Exportación Logfire deshabilitada (`LOGFIRE_EXPORT_ENABLED=false` en el entorno de campaña; `estimador-cag/.env` sin cambios); servicios `s13-campaign` detenidos con `stop`, sumidero eliminado; volúmenes `s13-campaign_postgres_data` y `s13-campaign_redis_data` preservados (corpus y 2 hilos de checkpoints); sin procesos de campaña activos. Datos locales: `scratchpad/campaign/otel/spans.jsonl` (ejecución 1, **contiene la transcripción**, 600) y `otel2/spans.jsonl` (ejecución 2, saneado por el redactor, 700/600), `run*.out` (respuestas), todos fuera del repositorio; no se ha eliminado nada. Limitación: la clasificación no es determinista, el redactor usa atributos privados de OpenTelemetry y los embeddings de consulta no tienen consumo medido.

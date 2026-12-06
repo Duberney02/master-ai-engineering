@@ -1,0 +1,105 @@
+"""Offline doubles of the LangGraph workflow (Session 13). Fakes check engineering contracts, not semantic quality."""
+
+from __future__ import annotations
+
+import json
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.domain.adaptive_estimation import AdaptiveEstimationConductor
+from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
+from app.foundation.llm.wrapper import Completion
+from app.generation.agentic.complexity_router import ComplexityRouter
+from app.generation.rag.estimator import GroundedEstimator
+from app.generation.rag.idempotency import IdempotencyStore
+from tests._adaptive import (
+    ALL_REFS,
+    AUTH,
+    COMPLEX_CLASSIFICATION,
+    TRANSCRIPT,
+    ClassifierGenerator,
+    settings,
+)
+from tests._agent_scope import FULL, Searcher
+from tests._grounded import FakeRetriever, ScriptedGenerator
+
+__all__ = ["GraphHarness", "SelectionGenerator", "TRANSCRIPT", "FULL", "ALL_REFS"]
+
+
+class SelectionGenerator:
+    """Scripted selector: answers with the ids it is told to (or with everything it was offered)."""
+
+    def __init__(self, by_component: dict[str, list[int]] | None = None, *, summary: str = "Selected."):
+        self.by_component = by_component
+        self.summary = summary
+        self.calls: list[list[dict]] = []
+
+    async def __call__(self, messages, accept=None, **options) -> Completion:
+        self.calls.append(messages)
+        offered = json.loads(messages[1]["content"].split("<components>\n", 1)[1].rsplit("\n</components>", 1)[0])
+        chosen = (
+            self.by_component
+            if self.by_component is not None
+            else {c["name"]: [r["id"] for r in c["candidate_references"]] for c in offered}
+        )
+        body = {"components": [{"name": n, "source_ids": ids} for n, ids in chosen.items()], "summary": self.summary}
+        return Completion(
+            text=json.dumps(body),
+            model="sel-model",
+            provider="openai",
+            input_tokens=300,
+            output_tokens=80,
+            request_cost_usd=0.001,
+        )
+
+
+class GraphHarness:
+    def __init__(self, *, refs=None, classifier=None, selector=None, checkpointer=None, **settings_kw):
+        base = {
+            "langgraph_orchestration_enabled": True,
+            "database_url": "postgresql+asyncpg://u:p@localhost/db",
+            "adaptive_stateful_data_context": "synthetic",
+            "adaptive_stateful_authorization_reference": "owner-authorization-test",
+        }
+        self.cfg = settings(**{**base, **settings_kw})
+        self.classifier = classifier or ClassifierGenerator(COMPLEX_CLASSIFICATION)
+        self.selector = selector or SelectionGenerator()
+        self.searcher_calls: list[str] = []
+        self.refs = refs if refs is not None else ALL_REFS
+        inner = Searcher(self.refs)
+        outer = self
+
+        class SpySearcher:
+            async def search(self, spec):
+                outer.searcher_calls.append(spec.component_name)
+                return await inner.search(spec)
+
+        self.saver = checkpointer or InMemorySaver()
+        self.graph = build_graph(self.saver, GraphDeps(searcher=SpySearcher(), selection_model="sel-model"))
+        self.engine = LangGraphEstimationEngine(self.graph, selection_model="sel-model")
+        self.rag_generator = ScriptedGenerator()
+        self.idempotency = IdempotencyStore(ttl=60)
+        retriever = FakeRetriever()
+
+        def rag_factory(generate):
+            return GroundedEstimator(self.cfg, retriever, self.idempotency, generate=generate)
+
+        self.conductor = AdaptiveEstimationConductor(
+            self.cfg,
+            router=ComplexityRouter(self.cfg, self.classifier),
+            rag_factory=rag_factory,
+            agent_session=self._no_agent,
+            generate=self._generate,
+            idempotency=self.idempotency,
+            authorization=AUTH,
+            graph_engine=self.engine,
+        )
+
+    def _no_agent(self):
+        raise AssertionError("the manual agent must not run with the LangGraph engine")
+
+    async def _generate(self, messages, accept=None, **options):
+        # Base generator of the conductor: the selection prompt goes to the selector, anything else (judge) to RAG's.
+        if messages and "select which retrieved historical references" in messages[0]["content"]:
+            return await self.selector(messages, accept, **options)
+        return await self.rag_generator(messages, accept, **options)

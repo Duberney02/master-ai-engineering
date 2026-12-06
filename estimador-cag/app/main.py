@@ -24,8 +24,9 @@ from app.api.rate_limiting import limiter, rate_limit_exceeded_handler
 from app.api.request_id import request_id_middleware
 from app.api.search import router as search_router
 from app.config import get_settings
-from app.dependencies import close_history
+from app.dependencies import close_graph_resources, close_history, open_graph_resources
 from app.foundation.guardrails.input import GuardrailViolation
+from app.foundation.observability import configure_observability
 from app.foundation.persistence.database import close_engine
 from app.logging_config import configure_logging
 
@@ -59,7 +60,12 @@ async def lifespan(app: FastAPI):
         model=settings.effective_model(),
     )
     _log_catalog()
+    # Sesión 13: solo con LANGGRAPH_ORCHESTRATION_ENABLED; apagado no se crea ningún recurso de LangGraph ni Logfire.
+    if settings.langgraph_orchestration_enabled:
+        configure_observability(settings, app)
+        app.state.estimation_graph = await open_graph_resources(settings)
     yield
+    await close_graph_resources()
     await close_history()
     await close_engine()
 

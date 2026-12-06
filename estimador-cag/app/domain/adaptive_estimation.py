@@ -40,6 +40,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+import psycopg
 import structlog
 from fastapi import HTTPException
 
@@ -51,10 +52,11 @@ from app.domain.estimate_projection import (
     project,
     project_native,
 )
+from app.domain.graph import GraphFailure, LangGraphEstimationEngine, QualityParams
 from app.domain.schemas import EstimationResult
 from app.domain.schemas.project_estimation import DetailLevel, OutputFormat
 from app.foundation.llm.cache import digest
-from app.foundation.llm.structured import Generator
+from app.foundation.llm.structured import Generator, StructuredOutputError
 from app.foundation.llm.wrapper import Completion
 from app.foundation.prompts.agent_loop import MANIFEST_AGENT_PROMPT_VERSION, load_agent_instructions
 from app.generation.agentic.agent_trace import AgentTrace
@@ -299,6 +301,7 @@ class _Context:
     classifier_usage: StageUsage | None = None
     recorders: dict[str, UsageRecorder] = field(default_factory=dict)
     agent_run: AgentRunResult | None = None
+    graph_searches: int = 0
     strategy: Strategy | None = None
 
     def usage(self) -> tuple[StageUsage, ...]:
@@ -331,6 +334,17 @@ class _Context:
                     duration_ms=run.duration_ms,
                 )
             )
+        if self.graph_searches:
+            stages.append(
+                StageUsage(
+                    "retrieval",
+                    calls=self.graph_searches,
+                    cost_usd=None,
+                    measured=False,
+                    estimated_embedding_tokens=self.graph_searches * EMBEDDING_QUERY_TOKEN_ESTIMATE,
+                    upper_bound_embedding_tokens=self.graph_searches * EMBEDDING_QUERY_TOKEN_UPPER_BOUND,
+                )
+            )
         return tuple(stages)
 
 
@@ -350,6 +364,7 @@ class AdaptiveEstimationConductor:
         generate: Generator,
         idempotency: IdempotencyStore | None = None,
         authorization: StatefulAuthorization | None = None,
+        graph_engine: LangGraphEstimationEngine | None = None,
     ) -> None:
         self._settings = settings
         self._router = router
@@ -358,6 +373,7 @@ class AdaptiveEstimationConductor:
         self._generate = generate
         self._idempotency = idempotency
         self._authorization = authorization
+        self._graph_engine = graph_engine
 
     # --- eligibility, cache identity ------------------------------------------------------------------------------
 
@@ -373,8 +389,7 @@ class AdaptiveEstimationConductor:
         toggles = await self._rag_factory(self._generate).retrieval_toggles()
         router_prompt = self._router.prompt_identity
         agent_prompt = load_agent_instructions(MANIFEST_AGENT_PROMPT_VERSION)
-        return digest(
-            {
+        payload = {
                 "contract": CONTRACT_VERSION,
                 "classifier": s.complexity_classifier_model,
                 "router_prompt": router_prompt,
@@ -395,8 +410,14 @@ class AdaptiveEstimationConductor:
                 "retrieval": vars(toggles),
                 "projection": [s.projection_hourly_rate_eur, s.projection_fte, s.projection_hours_per_week_per_fte],
                 "stateful": s.adaptive_stateful_data_context if self._authorization else None,
-            }
-        )
+        }
+        if s.langgraph_orchestration_enabled:
+            # Engine identity: a manual-agent result is never served as a LangGraph one (nor the reverse). Added ONLY
+            # with the switch on, so every historical key is unchanged with it off.
+            payload["engine"] = list(LangGraphEstimationEngine.engine_identity()) + [
+                s.generation_model or s.effective_model()
+            ]
+        return digest(payload)
 
     # --- public entry points --------------------------------------------------------------------------------------
 
@@ -472,6 +493,12 @@ class AdaptiveEstimationConductor:
             raise self._failed(f"assembly_{exc.code}", ctx) from None
         except AgentConfigurationError:
             raise self._failed("agent_configuration", ctx) from None
+        except GraphFailure as exc:
+            raise self._failed(f"graph_{exc.kind}", ctx) from None
+        except StructuredOutputError:
+            raise self._failed("graph_selection_invalid_output", ctx) from None
+        except psycopg.Error:
+            raise self._failed("graph_persistence", ctx) from None
         except RagError:
             raise self._failed("rag_failed", ctx) from None
         except HTTPException as exc:
@@ -582,6 +609,8 @@ class AdaptiveEstimationConductor:
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise self._failed("timeout", ctx)
+        if self._settings.langgraph_orchestration_enabled:
+            return await self._run_graph(transcript, routed, ctx, project)  # explicit engine: no fallback either way
         manifest = routed.manifest  # the router's validated manifest: never regenerated, never replaced
         validation = self._recorder(ctx, "validation")
         trace = AgentTrace()
@@ -626,6 +655,49 @@ class AdaptiveEstimationConductor:
                 "tool_calls": run.tool_calls,
                 "stopped_reason": run.stopped_reason,
                 "store": run.store,
+            },
+        )
+
+    async def _run_graph(self, transcript: str, routed: RouterOutcome, ctx: _Context, project: bool) -> AdaptiveOutcome:
+        """LangGraph engine (Session 13). The classification is the router's one (single extraction); the graph's
+        nodes never call the classifier again. A failure is an `AdaptiveEstimationError`, never a manual-agent run."""
+        if self._graph_engine is None:
+            raise self._failed("graph_unavailable", ctx)
+        toggles = await self._rag_factory(self._generate).retrieval_toggles()
+        quality = QualityParams(
+            tolerance=toggles.hallucination_numeric_tolerance,
+            use_judge=toggles.hallucination_gate_enabled,
+            judge_model=self._settings.hallucination_judge_model or self._settings.generation_model,
+        )
+        selection = self._recorder(ctx, "selection")
+        validation = self._recorder(ctx, "validation")
+        execution = await self._graph_engine.run(
+            transcript,
+            routed,
+            selection_generate=selection,
+            validation_generate=validation,
+            quality=quality,
+            request_id=structlog.contextvars.get_contextvars().get("request_id"),
+        )
+        ctx.graph_searches = execution.searches
+        assembled, report = execution.assembled, execution.report
+        effective = report.estimate  # the estimate AFTER the S11 controls
+        result = project_result(assembled, self._projection(), effective) if project else None
+        complete = execution.status == "validated"
+        cacheable = (not result.out_of_scope) if result is not None else complete
+        return AdaptiveOutcome(
+            strategy="agent",
+            status=assembled.status,
+            estimate=effective,
+            result=result,
+            usage_by_stage=ctx.usage(),
+            model=self._settings.generation_model or self._settings.effective_model(),
+            classifier_model=routed.model,
+            cacheable=cacheable and complete,
+            agent={
+                "engine": "langgraph",
+                "thread_id": execution.thread_id,
+                "graph_status": execution.status,
             },
         )
 

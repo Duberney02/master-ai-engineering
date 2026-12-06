@@ -18,12 +18,14 @@ from app.config import get_settings
 from app.domain.acb import ActorCriticBoss
 from app.domain.adaptive_estimation import AdaptiveEstimationConductor
 from app.domain.budget_search import BudgetReferenceSearcher
+from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
 from app.domain.history import EstimationHistory
 from app.domain.pipeline import EstimationPipeline
 from app.domain.session_estimation import SessionEstimationService
 from app.foundation.llm.responses import ResponsesClient
 from app.foundation.llm.runtime_config import RuntimeModelConfig, RuntimeRetrievalConfig, effective_settings
 from app.foundation.llm.service import generate_from_messages
+from app.foundation.persistence.checkpoints import CheckpointResources, open_checkpointer
 from app.foundation.persistence.database import SessionLocal, get_session
 from app.generation.agentic.complexity_router import ComplexityRouter
 from app.generation.agentic.critic import CriticService
@@ -319,6 +321,7 @@ def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
         )
     return AdaptiveEstimationConductor(
         settings,
+        graph_engine=_graph_engine,
         router=get_complexity_router(),
         rag_factory=rag_factory,
         agent_session=agent_session,
@@ -326,6 +329,50 @@ def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
         idempotency=idempotency,
         authorization=authorization,
     )
+
+
+_graph_engine: LangGraphEstimationEngine | None = None
+_checkpoint_resources: CheckpointResources | None = None
+
+
+async def open_graph_resources(settings=None) -> LangGraphEstimationEngine | None:
+    """Recursos de LangGraph (Sesión 13) en el `lifespan`: pool, checkpointer y grafo compilado.
+
+    `None` (y ningún recurso) con `LANGGRAPH_ORCHESTRATION_ENABLED` apagado. Un fallo de inicialización cierra el
+    pool y se propaga (no se arranca en silencio sin el motor que se pidió)."""
+    global _graph_engine, _checkpoint_resources
+    settings = settings or get_settings()
+    if not settings.langgraph_orchestration_enabled:
+        return None
+    resources = await open_checkpointer(
+        settings.database_url, max_size=settings.langgraph_checkpoint_pool_max_size
+    )
+    try:
+        retriever = get_chunk_retriever(get_rag_session_factory(), get_rag_embedder(), get_reranker())
+        searcher = BudgetReferenceSearcher(
+            settings, retriever, runtime_retrieval=get_runtime_retrieval_config()
+        )
+        selection_model = settings.generation_model or settings.effective_model()
+        graph = build_graph(resources.saver, GraphDeps(
+                searcher=searcher,
+                selection_model=selection_model,
+                max_searches=settings.agent_max_tool_calls,
+                max_total_tokens=settings.agent_max_total_tokens,
+                max_cost_usd=settings.agent_max_cost_usd,
+            ))
+    except BaseException:
+        await resources.close()
+        raise
+    _checkpoint_resources = resources
+    _graph_engine = LangGraphEstimationEngine(graph, selection_model=selection_model)
+    return _graph_engine
+
+
+async def close_graph_resources() -> None:
+    global _graph_engine, _checkpoint_resources
+    resources, _checkpoint_resources, _graph_engine = _checkpoint_resources, None, None
+    if resources is not None:
+        await resources.close()
 
 
 def get_corpus_expansion_service(

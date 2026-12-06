@@ -39,7 +39,7 @@ def test_instrumentations_do_not_export_bodies_headers_or_sql_parameters():
     dump = json.dumps([report["attributes"], report["events"], report["status"]])  # also recorded exceptions
     assert SECRET not in dump and "Bearer" not in dump and "sid=" not in dump
     # Every registered exporter sees the redacted spans, and the redactor runs first.
-    assert report["first_processor"] == "RedactExceptionsProcessor"
+    assert report["first_processor"] == "RedactSpanProcessor"
     second = json.dumps([report["second"]["attributes"], report["second"]["events"], report["second"]["status"]])
     assert SECRET not in second and "Bearer" not in second and "sid=" not in second and "$1 =" not in second
     assert report["second"]["events"] == report["events"] and report["second"]["status"] == report["status"]
@@ -80,3 +80,23 @@ def test_compose_does_not_redeclare_the_token():
     compose = Path(__file__).parent.parent.parent / "docker-compose.yml"
     if compose.exists():  # absent in the service-only test container
         assert not any(line.strip().startswith("LOGFIRE_TOKEN:") for line in compose.read_text().splitlines())
+
+
+def test_safe_request_attributes_mapper_drops_everything_and_mutates_nothing():
+    from app.foundation.observability import safe_request_attributes_mapper
+
+    received = {"values": {"body": {"transcript": "secret"}}, "errors": [{"input": "secret"}]}
+    snapshot = json.dumps(received)
+    assert safe_request_attributes_mapper(object(), received) == {}
+    assert json.dumps(received) == snapshot  # the structures belong to FastAPI
+
+
+def test_url_attributes_and_http_messages_lose_their_query_string():
+    from app.foundation.observability import _clean_attribute, _without_query
+
+    assert _without_query("http://h/p?token=secret#frag") == "http://h/p"
+    assert _clean_attribute("http.target", "/v1/x?token=secret", True) == "/v1/x"
+    assert _clean_attribute("logfire.msg", "POST /v1/x  token='secret'", True) == "POST /v1/x"
+    assert (
+        _clean_attribute("logfire.msg", "graph.node extract_requirements", False) == "graph.node extract_requirements"
+    )

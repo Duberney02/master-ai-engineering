@@ -10,7 +10,9 @@ instrumentaciones se redactan (un error de PostgreSQL puede citar el parámetro 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
+from types import MappingProxyType
 from typing import Any
 
 import logfire
@@ -23,12 +25,48 @@ from app.config import Settings
 logger = structlog.get_logger(__name__)
 
 
-class RedactExceptionsProcessor(SpanProcessor):
-    """Strips message, stacktrace and status description of recorded exceptions from every span BEFORE any exporter.
+_URL_QUERY_DROPPED = ("url.query", "http.query")
 
-    Logfire does not scrub exception messages, a database error can quote the offending SQL parameter and a provider
-    error can quote the prompt. Only the exception type survives. It must be the FIRST additional processor: Logfire
-    runs them in order on the same span object, before its own exporter."""
+
+def _without_query(value):
+    """A URL or target without query string or fragment (query parameters can carry tokens or identifiers)."""
+    return value.split("?", 1)[0].split("#", 1)[0] if isinstance(value, str) else value
+
+
+_QUERY_IN_TEXT = re.compile(r"\?[^\s]*")
+_HTTP_METHOD_KEYS = ("http.method", "http.request.method")
+
+
+def _clean_attribute(key: str, value, is_http: bool):
+    if key.endswith(("url", "target", "url.full")):
+        return _without_query(value)
+    if key == "logfire.msg" and isinstance(value, str):
+        value = _QUERY_IN_TEXT.sub("", value)
+        # Logfire builds HTTP span messages as `METHOD path  name='value' ...` (query parameters appended after two
+        # spaces) BEFORE the processors run: keep only `METHOD path`.
+        return re.split(r"\s{2,}", value, maxsplit=1)[0] if is_http else value
+    return value
+
+
+def safe_request_attributes_mapper(request, attributes):
+    """`instrument_fastapi` mapper: records NONE of the validated endpoint arguments or validation errors.
+
+    By default Logfire puts them on the HTTP span (`fastapi.arguments.values` / `.errors`), which exported the whole
+    request body (the transcript) in the first real campaign. Returning an empty dict drops both and mutates nothing
+    (the received structures belong to FastAPI); the span keeps method, route, status and timing."""
+    return {}
+
+
+class RedactSpanProcessor(SpanProcessor):
+    """Last line of defence, applied to every span BEFORE any exporter (Logfire's own and any additional one).
+
+    * Strips message, stacktrace and status description of recorded exceptions (a database error can quote the offending
+      SQL parameter and a provider error can quote the prompt); only the exception type survives.
+    * Strips the query string and fragment of URL attributes (and of the HTTP span message) and drops `url.query`.
+
+    It must be the FIRST additional processor: Logfire runs them in order on the same span object, before its own
+    exporter. It writes the private `_events`, `_status` and `_attributes` of `ReadableSpan` (there is no public setter
+    for a finished span): a regression test fails if an OpenTelemetry upgrade breaks it."""
 
     _KEPT = ("exception.type", "exception.escaped")
 
@@ -43,9 +81,17 @@ class RedactExceptionsProcessor(SpanProcessor):
             else e
             for e in span.events
         )
-        span._events = events  # type: ignore[attr-defined]  (ReadableSpan exposes no setter)
+        span._events = events  # type: ignore[attr-defined]
         if span.status.description:
             span._status = Status(span.status.status_code)  # type: ignore[attr-defined]
+        attributes = span.attributes or {}
+        is_http = any(k in attributes for k in _HTTP_METHOD_KEYS)
+        cleaned = {k: _clean_attribute(k, v, is_http) for k, v in attributes.items() if k not in _URL_QUERY_DROPPED}
+        if cleaned != dict(attributes):
+            span._attributes = MappingProxyType(cleaned)  # type: ignore[attr-defined]
+
+
+RedactExceptionsProcessor = RedactSpanProcessor  # previous name, kept for compatibility
 
 
 # Test seam: processors appended here (e.g. a local in-memory exporter) are registered AFTER the redactor when the
@@ -72,10 +118,10 @@ def configure_observability(settings: Settings, app: Any | None = None, *, span_
         token=token if export else None,
         console=False,
         inspect_arguments=False,
-        additional_span_processors=[RedactExceptionsProcessor(), *span_processors, *EXTRA_SPAN_PROCESSORS],
+        additional_span_processors=[RedactSpanProcessor(), *span_processors, *EXTRA_SPAN_PROCESSORS],
     )
     if app is not None:
-        logfire.instrument_fastapi(app, capture_headers=False)
+        logfire.instrument_fastapi(app, capture_headers=False, request_attributes_mapper=safe_request_attributes_mapper)
     logfire.instrument_httpx(capture_headers=False, capture_request_body=False, capture_response_body=False)
     logfire.instrument_asyncpg()
     logfire.instrument_psycopg()

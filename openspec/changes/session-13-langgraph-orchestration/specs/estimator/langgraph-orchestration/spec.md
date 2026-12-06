@@ -120,3 +120,10 @@ Cada ejecución efectiva del grafo SHALL producir un único span `graph.run` abi
 #### Scenario: Traza de una petición completa
 - **WHEN** una petición completa atraviesa el endpoint con el motor activo
 - **THEN** existen el span HTTP, un `graph.run` descendiente suyo y cinco spans de nodo hijos de `graph.run`, todos con el mismo Trace ID, comprobado con los identificadores reales de span.
+
+### Requirement: Telemetría sin datos de la petición
+La instrumentación de FastAPI SHALL registrar un `request_attributes_mapper` restrictivo que descarte los argumentos validados del endpoint y los errores de validación (`fastapi.arguments.values` y `.errors`) sin mutar las estructuras recibidas, y SHALL mantener deshabilitada la captura de cabeceras. Antes de cualquier exportador, SHALL eliminarse la cadena de consulta y el fragmento de los atributos de URL y del mensaje de los spans HTTP. Ningún span, evento, estado, recurso ni carga OTLP serializada SHALL contener la transcripción, el cuerpo de la petición (válida o inválida), cabeceras o credenciales, parámetros de consulta, prompts, respuestas del proveedor, texto de referencias, parámetros SQL ni mensajes de excepción. SHALL conservarse la información segura necesaria para correlacionar (método, ruta, estado, duración, request ID, thread ID). Esta propiedad SHALL comprobarse con valores canario sintéticos sobre la aplicación real, buscándolos en todos los spans y en el payload OTLP, y la prueba SHALL fallar con la implementación que exportó el cuerpo de la petición.
+
+#### Scenario: Petición con canarios
+- **WHEN** la aplicación real atiende peticiones con canarios en cuerpo, cabeceras, consulta, prompts, referencias, SQL y excepciones
+- **THEN** ningún canario aparece en los spans finalizados ni en la carga OTLP, y el span HTTP conserva método, ruta y estado.

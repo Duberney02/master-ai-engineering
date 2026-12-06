@@ -333,3 +333,33 @@ Presupuesto autorizado USD 0,50 → saldo estimado ≈ USD 0,49. Cache hits: 0; 
 
 ### 9.7 Estado operativo
 Servicios `s13-campaign` detenidos con `stop` (volúmenes `s13-campaign_postgres_data` y `s13-campaign_redis_data` preservados, con el corpus y el hilo de checkpoints); exportación Logfire deshabilitada en el entorno de campaña; ningún proceso activo de campaña; `estimador-cag/.env` no se modificó (`LANGGRAPH_ORCHESTRATION_ENABLED=false`, `LOGFIRE_EXPORT_ENABLED=false`); imagen `estimador-cag:s13-campaign` aparte de `estimador-cag:latest`.
+
+
+## 10. Remediación de la fuga de privacidad (sobre `5c13612`)
+
+**Incidente:** en la primera ejecución real (Trace ID `01a24bdbbea922ef3529cb3f08f7eb7f`, 2026-12-06) el span HTTP exportó `fastapi.arguments.values` con la transcripción académica completa (§9.4). **Causa raíz:** `instrument_fastapi` registra por defecto los argumentos validados y los errores de validación como atributos del span; no se había configurado `request_attributes_mapper`, y ninguna prueba buscaba datos de la petición en todo el contenido exportado. El resultado original de AC13 (FAIL) y la fuga **se conservan como historial**.
+
+**Decisión del propietario sobre la primera traza (2026-12-06):** la transcripción exportada contiene exclusivamente datos académicos (sin información personal, comercial, confidencial ni datos reales de terceros). Se autoriza **conservar la traza hasta su expiración natural** (plan Personal, retención de 30 días: exportada el 6-dic-2026, expiración estimada 5-ene-2027). No se solicita su eliminación anticipada, ni cambio de plan, ni eliminar el proyecto. **Esta decisión no es una excepción al requisito de privacidad ni convierte AC13 en PASS.**
+
+**Corrección (`app/foundation/observability.py`):**
+- `safe_request_attributes_mapper` devuelve `{}` (descarta `values` y `errors`; no muta lo recibido) y se pasa a `instrument_fastapi` junto a `capture_headers=False`. Verificado con Logfire 4.41.0 (`FastAPIInstrumentation.solve_dependencies`: un resultado vacío del mapper no registra atributos).
+- `RedactSpanProcessor` (antes `RedactExceptionsProcessor`, alias conservado; siempre el primer procesador): además de redactar excepciones, elimina la cadena de consulta y el fragmento de los atributos de URL (`http.url`, `http.target`, `url.full`…), descarta `url.query` y limpia el mensaje de los spans HTTP (`METHOD path  nombre='valor'`, que Logfire construye antes de los procesadores). Limitación: escribe atributos privados de `ReadableSpan` (`_events`, `_status`, `_attributes`); hay pruebas de regresión.
+- Conservado: instrumentación temprana, span HTTP, `graph.run`, cinco spans de nodo, propagación de contexto, thread/request ID, ciclo de vida de recursos, exportación apagada por defecto.
+
+**Pruebas (`tests/test_privacy_s13.py`, `tests/_priv_probe.py`):** la aplicación real (lifespan ASGI real, endpoint real, proveedores falsos), 14 canarios sintéticos únicos (nunca la transcripción real), buscados en **todos** los spans finalizados (`to_json()` completo: atributos, eventos, estado, recurso) y en la **carga OTLP serializada** recibida por un sumidero local (segundo exportador habilitado con `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, registrado tras el redactor). Exportación a Logfire apagada, cero llamadas facturables.
+| ID | Cobertura | Corregida | Código anterior (`aee46dc`) |
+|---|---|---|---|
+| PRIV-01 | transcripción en petición válida | PASS | FAIL |
+| PRIV-02 | petición inválida y 422 (valor inválido con canario) | PASS | FAIL |
+| PRIV-03 | errores de validación | PASS | FAIL |
+| PRIV-04 | cabeceras y credenciales (Authorization, Cookie, X-API-Key, cabecera propia) | PASS | PASS |
+| PRIV-05 | consulta de URL (propia y de httpx) y credenciales en URL | PASS | FAIL |
+| PRIV-06 | prompts, respuesta del proveedor y excepción del proveedor | PASS | PASS |
+| PRIV-07 | texto de referencias | PASS | PASS |
+| PRIV-08 | parámetros SQL (psycopg y asyncpg) y excepciones | PASS | PASS |
+| PRIV-09 | todos los atributos/mensajes/eventos/estados de todos los spans | PASS | FAIL |
+| PRIV-10 | carga OTLP serializada | PASS | FAIL |
+Además: `test_endpoint_arguments_are_not_recorded_but_safe_information_remains` (sin `fastapi.arguments.*`, con método, ruta y estado), y pruebas unitarias del mapper y de la limpieza de URLs/mensajes en `test_observability_s13.py`. Corregido: **12 pasan**; con el código anterior fallan **7**. TRACE-01–10 siguen pasando (11 pruebas).
+**Regresión:** `api-test` **3048 passed, 8 skipped** (los 8 históricos), `api-lint` limpio, `openspec validate --all --strict` y `git diff --check` limpios; `test_s12_campaign.py:1271` sigue siendo la deuda preexistente acreditada.
+
+**Inventario de datos locales con la transcripción (sin imprimir contenido):** `…/scratchpad/campaign/otel/spans.jsonl` (600, 223 KB; atributo `fastapi.arguments.values` del span HTTP de la ejecución 1), directorio `campaign/` (700) y `campaign/otel/` (700); los volúmenes Docker `s13-campaign_postgres_data` (≈ 49 MB; el estado de los checkpoints incluye la transcripción de entrada) y `s13-campaign_redis_data` (la caché de respuestas del generador puede guardar prompts). `campaign.env` (600) contiene solo una clave local de acceso. Todos fuera del repositorio. **No se ha eliminado nada ni se afirma que los datos originales se hayan borrado**; se propone una política de eliminación específica (borrar `spans.jsonl`, y los hilos/claves de campaña al cerrar la revisión) para decidir aparte.

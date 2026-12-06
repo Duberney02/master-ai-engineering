@@ -12,7 +12,7 @@ Línea base: `origin/master` = `d706443baf9e811a7878b1c4d7a1626db3b8b2a1`; rama 
 | H2 | Alta | Compose sobrescribía `LOGFIRE_TOKEN` con vacío (`environment` > `env_file`). | Eliminada la redeclaración; fuente única `estimador-cag/.env` (env_file) y precedencia documentada en `.env.example`. `test_compose_does_not_redeclare_the_token`. CORREGIDO |
 | H3 | Media | El checkpoint no conservaba procedencia (solo id, horas, distancias). | `BudgetMatch` añade `budget_id`, `document_id`, `sector`, `project_year` (sin texto). `test_review_checkpoint_keeps_ids_hours_provenance_and_citations`. CORREGIDO |
 | H4 | Media | Los techos del agente (`AGENT_MAX_TOOL_CALLS`, tokens, coste) no se aplicaban al grafo (un manifiesto de hasta 30 componentes habría hecho 30 búsquedas). | `GraphDeps.max_searches/max_total_tokens/max_cost_usd`, errores `graph_search_limit_exceeded` y `graph_budget_limit_exceeded`. `test_review_technical_ceilings_are_enforced`. CORREGIDO |
-| H5 | Info | **`store`**: el motor LangGraph NO usa `store=True` ni la Responses API. Selección y juez van por `generate_from_messages` → `client.chat.completions.create` (`service.py:669`), sin parámetro `store` (por defecto el proveedor no lo retiene para chat completions). La persistencia local de LangGraph no exige almacenamiento remoto. | Exigir `ADAPTIVE_STATEFUL_DATA_CONTEXT` es una condición de gobernanza académica aprobada, no una necesidad técnica; queda documentado en el spec. SIN CAMBIO DE CÓDIGO |
+| H5 | Media (reabierto en el preflight) | **`store`**: la mera ausencia del parámetro no acredita que el proveedor no almacene la respuesta (el valor por defecto documentado difiere entre la referencia de Chat Completions y la guía de migración). | `store=False` explícito en cada llamada OpenAI del motor (clasificación, selección, juez) mediante `without_provider_storage`; payload comprobado en el SDK (§7.1). El agente manual S12 conserva `store=True` autorizado aparte. CORREGIDO |
 | H6 | Info | La caché de respuestas del generador (misma que usa el clasificador) puede guardar localmente el prompt de selección. | Local (Redis propio), sin envío externo; documentado como limitación. ACEPTADO |
 | H7 | Baja | `ReferenceSelector` reintenta una vez ante salida inválida (`generate_structured`), como el router. | Contabilizado en el techo de tokens/coste (suma todas las completions). ACEPTADO |
 
@@ -23,7 +23,7 @@ Comprobaciones sin hallazgo: no se duplica la clasificación (`test_ac04…`: 1 
 | Autorización | Mecanismo | Estado |
 |---|---|---|
 | Checkpoints locales en el PostgreSQL de IA | `LANGGRAPH_ORCHESTRATION_ENABLED` (+ `DATABASE_URL`, `ADAPTIVE_STATEFUL_DATA_CONTEXT` académico) | Solo pruebas offline |
-| Almacenamiento remoto del proveedor | `store=True` (Responses API del agente manual); el motor LangGraph no lo usa | NO requerida por LangGraph; no concedida |
+| Almacenamiento remoto del proveedor | `store=True` (Responses API del agente manual); el motor LangGraph envía `store=False` explícito | NO requerida por LangGraph; no concedida |
 | Telemetría externa | `LOGFIRE_EXPORT_ENABLED=true` **y** `LOGFIRE_TOKEN` | NO concedida |
 | Consumo económico | Presupuesto del propietario (§5) | NO concedida |
 
@@ -47,7 +47,7 @@ Prefijos: `G` = `tests/test_graph_s13.py`, `P` = `tests/test_graph_postgres_s13.
 | AC12 | Offline: G `test_ac12_offline_one_span_per_node_and_no_sensitive_content` (5 spans en orden). **Traza real en Logfire: no ejecutada** | **PENDING** (real) |
 | AC13 | G `test_ac13_*`, `test_review_exception_text_never_reaches_spans`; O (4 pruebas); `Settings` por defecto `false` y validado | PASS |
 | AC14 | Requiere endpoint, proveedor real y autorizaciones de §2 | **PENDING** |
-| AC15 | `api-test` 3010 passed / 8 skipped; `api-lint` limpio; Go y React verdes; `openspec validate --all --strict` | PASS |
+| AC15 | `api-test` 3023 passed / 8 skipped; `api-lint` limpio; Go y React verdes; `openspec validate --all --strict` | PASS |
 
 ## 4. Resultados de las pruebas (comandos reales)
 
@@ -55,7 +55,7 @@ Proyecto Compose propio `s13-uv`, una carga pesada cada vez.
 
 | Comando | Resultado |
 |---|---|
-| `docker compose -p s13-uv -f docker-compose.verify.yml run --rm api-test -q -rs` | **3010 passed, 8 skipped** (103 s) |
+| `docker compose -p s13-uv -f docker-compose.verify.yml run --rm api-test -q -rs` | **3023 passed, 8 skipped** (103 s; tras el preflight) |
 | `… run --rm api-lint check .` (y `ruff format` solo en archivos nuevos) | All checks passed |
 | `… run --rm web-test` (`go test -p 1 ./...`) | EXIT 0 (8 paquetes `ok`) |
 | `… run --rm web-lint` | EXIT 0 |
@@ -160,3 +160,91 @@ El estado final (`status`, nº de componentes, coincidencias y selección) se le
 - La caché de respuestas del generador puede guardar localmente el prompt de selección.
 - Prueba preexistente fallida fuera del alcance: `test_s12_campaign.py:1271`.
 - Sin reanudación, sin endpoints de checkpoints, sin Nivel 3 y sin gestión general de retención (por diseño).
+
+
+## 7. Preflight final de campaña (sobre `87b9950`)
+
+### 7.1 `store=False` explícito (AC13)
+- `_call_openai(..., store=None)` añade `store` al payload solo si se pide; `generate_from_messages(..., store=)` lo propaga; `without_provider_storage(generate)` fuerza `store=False`. Se aplica a la selección y al juez (`AdaptiveEstimationConductor._run_graph`) y al router (`get_complexity_router`) **solo** con `LANGGRAPH_ORCHESTRATION_ENABLED`. Anthropic ignora el parámetro; los demás flujos y el agente manual no cambian.
+- Pruebas (`tests/test_graph_preflight_s13.py`) sobre el payload recibido por el SDK simulado: `test_store_false_is_sent_explicitly_to_the_sdk` (`store is False` presente), `test_other_flows_keep_their_payload_unchanged` (ausente), `test_wrapper_forces_store_false_through_the_real_generator`, `test_anthropic_ignores_the_flag`, `test_every_openai_call_of_the_graph_run_is_store_false` (selección y juez), `test_classification_is_store_false_when_the_campaign_is_enabled` (y sin `store` con el interruptor apagado), `test_the_manual_agent_keeps_its_own_documented_store_true`.
+- **`store=False` NO equivale a Zero Data Retention**: el proveedor puede conservar registros de monitorización de abuso según su política; solo evita el almacenamiento de la respuesta para recuperación. No se solicitó ni se tiene ZDR.
+
+### 7.2 Privacidad en el exportador (AC13)
+La sonda (`tests/_observability_probe.py`, proceso aparte) registra **dos** exportadores en memoria tras el `RedactExceptionsProcessor` y provoca: una petición httpx con cuerpo y cabeceras secretas, una petición FastAPI, una conexión Psycopg rechazada con contraseña secreta y una sentencia SQL fallida que cita su parámetro, con `LOGFIRE_TOKEN` presente en el entorno. `test_instrumentations_do_not_export_bodies_headers_or_sql_parameters` comprueba, en ambos exportadores y de forma idéntica: el redactor es el primer procesador; ningún valor secreto, `Bearer`, `sid=` ni `$1 =`; los eventos de excepción solo conservan `exception.type`/`escaped` (sin mensaje ni traza); ninguna descripción de estado; `send_to_logfire=False`. `test_ac12_offline_…` añade que los spans del grafo no contienen la transcripción, el prompt de selección, la respuesta del proveedor ni texto de referencias.
+**Limitación técnica localizada:** el redactor asigna los atributos privados `ReadableSpan._events` y `_status` (no hay API pública para modificar un span terminado). Una actualización mayor de OpenTelemetry puede romperlo; la prueba de regresión lo detecta y el alcance se limita a esa clase. Además depende de que Logfire ejecute los procesadores adicionales en orden y antes de su exportador (comprobado en logfire 4.41.0).
+
+### 7.3 Fallo preexistente de S12 (AC15)
+`tests/test_s12_campaign.py::test_the_harness_steps_that_resume_always_pass_the_carried_ledger` (línea 1271): en un export limpio de `d706443baf9e811a7878b1c4d7a1626db3b8b2a1` (`git archive` a un directorio temporal, sin tocar la rama ni el árbol) con la imagen `estimador-cag:test` y la raíz montada → **1 failed, 113 passed**; en S13 (mismo entorno) → **1 failed, 113 passed**, con el mismo `assert '--carry-ledger' in …`. Fallos **equivalentes**: deuda preexistente, no corregida (fuera de alcance, sin autorización).
+
+### 7.4 Límites económicos (AC07/AC13)
+Pruebas en `test_graph_preflight_s13.py` (reutilizan `pricing.resolve_price/token_cost_usd` y `estimation_agent.estimate_tokens`; no se crea infraestructura general ni F04):
+- Antes de la llamada: `test_worst_case_is_checked_before_the_call_and_no_call_is_made` (coste y tokens del peor caso de ambos intentos; el selector no recibe ninguna llamada) y `test_unknown_price_fails_closed_before_the_call`.
+- Después: `test_measured_cost_is_checked_after_the_call`, `test_unknown_consumption_is_refused` (coste no medible), `test_retries_are_counted_in_the_token_ceiling` (un intento cabe en el techo; respuesta inválida + reintento no).
+- Contabilidad: `test_agent_budget_is_not_the_campaign_budget_and_usage_is_reported_by_stage` (clasificación, selección y embeddings por etapa; embeddings `measured=False`).
+- **Presupuesto del agente ≠ presupuesto de campaña.** `AGENT_MAX_COST_USD`/`AGENT_MAX_TOTAL_TOKENS` acotan la etapa de selección del grafo. Clasificación, embeddings de consulta, ingesta y juez quedan fuera de ese techo; el tope total (USD 0,50) lo controla el operador sumando `usage_by_stage` tras cada ejecución. Limitaciones: los reintentos internos del SDK/`LLM_RETRIES` no son visibles en las completions, y el consumo de una selección fallida no entra en el techo (sí en `usage_by_stage`).
+
+### 7.5 Tarifas verificadas (documentación pública oficial, leída 2026-12-06; sin fecha de actualización en las páginas)
+Fuentes: [modelo gpt-5-mini](https://developers.openai.com/api/docs/models/gpt-5-mini), [Pricing](https://developers.openai.com/api/docs/pricing), [modelo text-embedding-3-small](https://developers.openai.com/api/docs/models/text-embedding-3-small), [Deprecations](https://developers.openai.com/api/docs/deprecations).
+
+| Modelo | Modalidad | Entrada | Caché | Salida (USD/M) |
+|---|---|---|---|---|
+| gpt-5-mini | **Standard** (la usada: no se envía `service_tier`) | 0,25 | 0,025 | 2,00 |
+| gpt-5-mini | Batch / Flex | 0,125 | 0,0125 | 1,00 |
+| gpt-5-mini | **Fast** (antes Priority, renombrado el 30-jul-2026) | **0,45** | 0,045 | **3,60** |
+| gpt-5 | Standard / Fast | 1,25 / 2,50 | 0,125 / 0,25 | 10,00 / 20,00 |
+| text-embedding-3-small | Standard | 0,02 | – | – |
+
+**Reconciliación:** los USD 0,45 / 3,60 de gpt-5-mini son la modalidad **Fast** (1,8× Standard), no la tarifa de la campaña; la campaña usa Standard (0,25 / 2,00). La tarifa de embeddings USD 0,02 queda confirmada. El recargo de residencia de datos (10 %) se aplica a modelos publicados desde el 5-mar-2026 y la página no lista fila regional para gpt-5/mini. gpt-5 y gpt-5-mini: **Deprecated, retirada el 11-dic-2026** (sustitutos que indica la página: gpt-6.2-sol y gpt-6.1-terra; no se adoptan). El `MODEL_PRICES` del repositorio (Standard) coincide; no se modifica ningún precio global ni registro histórico.
+**Mecanismo mínimo para tarifas de campaña:** ninguno nuevo: `MODEL_PRICES` ya es configurable por entorno. Se propone fijar en el `.env` **de la campaña** (no versionado) gpt-5-mini a la tarifa Fast `{"gpt-5-mini":{"input":0.45,"cached_input":0.045,"output":3.60}}` como cota conservadora: el preflight del grafo, el coste medido y los techos usan entonces el peor caso de ambas modalidades.
+
+### 7.6 Presupuesto recalculado (por ejecución; heurística de tokens 1/4 de carácter, no medida)
+| Concepto | Standard 0,25/2,00 | Cota conservadora Fast 0,45/3,60 |
+|---|---|---|
+| Clasificación (est. / máx. 2 intentos) | 0,0054 / 0,0249 | 0,0098 / 0,0448 |
+| Selección (est. / máx. 2 intentos) | 0,0036 / 0,0180 | 0,0065 / 0,0324 |
+| Embeddings de consulta (est. / máx.) | 0,000008 / 0,00066 | igual |
+| Juez S11 | 0 (apagado) | 0 |
+| **Total por ejecución (est. / máx.)** | **0,009 / 0,044** | **0,016 / 0,078** |
+| Ingesta única del corpus (5 186 tokens est.; cota 4 por carácter) | 0,0001 / 0,0004 | igual |
+
+**Campaña:** 1 ejecución + 1 reserva técnica = máx. 2 × 0,078 + 0,0004 ≈ **USD 0,157** en la cota conservadora (Standard: 0,089). El tope propuesto de **USD 0,50** se mantiene (margen ×3,2), con `AGENT_MAX_COST_USD=0,25` por ejecución para la selección. La reserva solo se justifica si la primera ejecución falla por causa técnica no facturable-repetible (p. ej. fallo de persistencia) y con autorización del propietario. Con gpt-5 (no recomendado) el tope de USD 0,50 admitiría solo una ejecución.
+
+### 7.7 Preparación reproducible (solo lectura local; sin llamadas autenticadas)
+- **Corpus:** no existe ningún volumen de base de datos del proyecto en este host (solo `postgresql_data`, del homelab, que **no se toca**: DA-07/DA-22; `estimador-cag/.env` no define `DATABASE_URL`). Por tanto el recuento de `budget_component` en una base de IA **no es verificable ahora** y la campaña debe partir de un proyecto Compose propio y **nuevo**, con **ingesta nueva** (facturable, ≈ USD 0,0001–0,0004) del corpus original `data/budgets_sample.json`: SHA-256 `64c2a2372a3cf30c…` (coincide con la evidencia de S12), 15 presupuestos, 52 componentes → 52 chunks `budget_component`.
+- **Embeddings del índice:** `EMBEDDING_MODEL=text-embedding-3-small`, `EMBEDDING_DIMENSIONS=1536` (entorno local); el índice HNSW `halfvec(1536)` de S12 usa esas 1 536 dimensiones. Compatibles; una base nueva se crea ya con esa identidad (ningún espacio de embeddings se mezcla).
+- **Retrieval y gate efectivos (por defecto):** búsqueda `vector`, sin reranker, `AGENT_SEARCH_TOP_K=5`, `AGENT_SEARCH_DISTANCE_THRESHOLD=0,6`, `HALLUCINATION_GATE_ENABLED=false` (sin juez), tolerancia 0,5. La comprobación definitiva se hará con `RuntimeRetrievalConfig` en la pila de campaña (lectura, sin coste).
+- **No cache hit:** pila nueva (Redis y PostgreSQL vacíos); la petición va **sin `idempotency_key`**; se comprueba `cache_hit=False` en `estimate_strategy_completed`, los cinco spans y un `thread_id` nuevo. La reserva (si se autoriza) repetiría la petición: el generador podría servir clasificación/selección desde su caché local de respuestas (coste 0, `cache_hit=True` a nivel LLM) y aun así crear un hilo nuevo; sirve para demostrar aislamiento de hilos, no gasto nuevo.
+
+**Manifiesto previsto de la campaña (no ejecutada):**
+```json
+{
+  "change": "session-13-langgraph-orchestration", "checkpoint": "87b99502b66f2fb6569844797e0eaebca9a478ae",
+  "transcript": {"file": "data/complexity_router/transcripts/c02_academic_complex.txt", "sha256": "cc8cd536db246b2d5b189e746c990927c8c4d71abab2eee91fe2dc8ef5303c35"},
+  "corpus": {"file": "data/budgets_sample.json", "sha256_prefix": "64c2a2372a3cf30c", "documents": 15, "chunks": 52, "dimensions": 1536},
+  "models": {"classifier": "gpt-5-mini", "selector": "gpt-5-mini", "embeddings": "text-embedding-3-small", "judge": null},
+  "provider_storage": "store=False (explicit)", "service_tier": "standard (priced at the Fast rate as a conservative bound)",
+  "budget_usd": {"campaign_cap": 0.50, "per_execution_selection_cap": 0.25, "expected": 0.016, "conservative_max_two_runs": 0.157},
+  "executions": {"initial": 1, "technical_reserve": 1},
+  "flags": {"ADAPTIVE_ESTIMATION_ENABLED": true, "LANGGRAPH_ORCHESTRATION_ENABLED": true, "HALLUCINATION_GATE_ENABLED": false,
+            "LOGFIRE_EXPORT_ENABLED": "true only if the owner authorizes telemetry"},
+  "stop": ["measured cost >= 0.50", "an execution exceeds AGENT_MAX_COST_USD", "repeated 502", "model unavailable (retirement 2026-12-11)", "sensitive content in a span", "authorization withdrawn"]
+}
+```
+
+**Comandos exactos** (en `s13-real`, proyecto propio; no ejecutar sin autorización):
+```sh
+# 0. estimador-cag/.env (no versionado): ver flags del manifiesto, COMPLEXITY_CLASSIFIER_MODEL=gpt-5-mini, AGENT_MODEL=gpt-5-mini,
+#    MODEL_PRICES con gpt-5-mini a la tarifa Fast (§7.5), ADAPTIVE_STATEFUL_DATA_CONTEXT=academic,
+#    ADAPTIVE_STATEFUL_AUTHORIZATION_REFERENCE=owner-authorization-<id>, ESTIMATE_API_KEY, PROJECTION_*, AGENT_MAX_COST_USD=0.25
+docker compose -p s13-real up --build -d
+docker compose -p s13-real exec -T estimador-cag python scripts/ingest_corpus.py --api http://127.0.0.1:8000   # única ingesta facturable
+docker compose -p s13-real exec -T postgres psql -U estimator -d estimator -Atc \
+  "select count(*), count(distinct document_id), min(vector_dims(embedding)), max(vector_dims(embedding)) from chunks"   # 52|15|1536|1536
+# ejecución (§5.4 del plan): POST /v1/estimate/from-transcript con c02_academic_complex.txt, sin idempotency_key
+```
+Consultas de checkpoints: las de §5.4 (solo metadatos y recuentos).
+
+**Logfire (proyecto del propietario):** crear el proyecto y un *write token* propio; confirmar el plan y la **retención** del proyecto (no verificable desde el repositorio); exportación únicamente de los metadatos saneados descritos en §5.5 con `LOGFIRE_EXPORT_ENABLED=true`. No se solicitó ni se imprimió ningún token ni clave.
+
+### 7.8 Estado final de la matriz
+AC01–AC11, AC13 y AC15: **PASS**. AC12 y AC14: **PENDING**. Bloqueos para pasar a la campaña real: (1) decisión sobre los modelos antes del 11-dic-2026 (retirada de gpt-5/gpt-5-mini); (2) autorizaciones de §2; (3) confirmar tarifa de embeddings y retención de Logfire; (4) aprobar la ingesta nueva (≈ USD 0,0004 como máximo).

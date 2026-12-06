@@ -56,6 +56,7 @@ from app.domain.graph import GraphFailure, LangGraphEstimationEngine, QualityPar
 from app.domain.schemas import EstimationResult
 from app.domain.schemas.project_estimation import DetailLevel, OutputFormat
 from app.foundation.llm.cache import digest
+from app.foundation.llm.service import without_provider_storage
 from app.foundation.llm.structured import Generator, StructuredOutputError
 from app.foundation.llm.wrapper import Completion
 from app.foundation.prompts.agent_loop import MANIFEST_AGENT_PROMPT_VERSION, load_agent_instructions
@@ -674,8 +675,9 @@ class AdaptiveEstimationConductor:
         execution = await self._graph_engine.run(
             transcript,
             routed,
-            selection_generate=selection,
-            validation_generate=validation,
+            # Explicit `store=False` on every OpenAI call of the engine (selection and judge).
+            selection_generate=without_provider_storage(selection),
+            validation_generate=without_provider_storage(validation),
             quality=quality,
             request_id=structlog.contextvars.get_contextvars().get("request_id"),
         )

@@ -22,9 +22,10 @@ from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
 from app.domain.history import EstimationHistory
 from app.domain.pipeline import EstimationPipeline
 from app.domain.session_estimation import SessionEstimationService
+from app.foundation.llm.pricing import resolve_price
 from app.foundation.llm.responses import ResponsesClient
 from app.foundation.llm.runtime_config import RuntimeModelConfig, RuntimeRetrievalConfig, effective_settings
-from app.foundation.llm.service import generate_from_messages
+from app.foundation.llm.service import generate_from_messages, without_provider_storage
 from app.foundation.persistence.checkpoints import CheckpointResources, open_checkpointer
 from app.foundation.persistence.database import SessionLocal, get_session
 from app.generation.agentic.complexity_router import ComplexityRouter
@@ -288,7 +289,14 @@ def get_budget_reference_searcher(
 
 def get_complexity_router() -> ComplexityRouter:
     """Router de complejidad (Sesión 12): modelo configurado y el generador con caché, reintentos y costes."""
-    return ComplexityRouter(get_settings(), generate_from_messages)
+    settings = get_settings()
+    # Con la campaña LangGraph activa, la clasificación también desactiva de forma explícita el almacenamiento remoto.
+    generate = (
+        without_provider_storage(generate_from_messages)
+        if settings.langgraph_orchestration_enabled
+        else generate_from_messages
+    )
+    return ComplexityRouter(settings, generate)
 
 
 def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
@@ -359,6 +367,7 @@ async def open_graph_resources(settings=None) -> LangGraphEstimationEngine | Non
                 max_searches=settings.agent_max_tool_calls,
                 max_total_tokens=settings.agent_max_total_tokens,
                 max_cost_usd=settings.agent_max_cost_usd,
+                selection_price=resolve_price(settings, selection_model),
             ))
     except BaseException:
         await resources.close()

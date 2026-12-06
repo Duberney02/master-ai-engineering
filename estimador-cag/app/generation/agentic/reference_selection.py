@@ -26,6 +26,7 @@ logger = structlog.get_logger(__name__)
 MAX_FRAGMENT_CHARS = 400
 MAX_SUMMARY_CHARS = 500
 SELECTION_MAX_TOKENS = 4000
+SELECTION_ATTEMPTS = 2  # structured attempts (an invalid answer is retried once)
 
 
 class _Strict(BaseModel):
@@ -84,7 +85,11 @@ class ReferenceSelector:
         if self._model:
             options["model"] = self._model
         parsed, completions = await generate_structured(
-            self._generate, self.messages(manifest, candidates), ReferenceSelection, **options
+            self._generate,
+            self.messages(manifest, candidates),
+            ReferenceSelection,
+            attempts=SELECTION_ATTEMPTS,
+            **options,
         )
         selection: dict[str, tuple[int, ...]] = {}
         unknown: list[str] = []

@@ -93,12 +93,19 @@ El motor SHALL aplicar los mismos techos técnicos que el bucle manual: no más 
 - **WHEN** el manifiesto tiene más componentes que `AGENT_MAX_TOOL_CALLS`
 - **THEN** no se ejecuta ninguna búsqueda y la solicitud falla con un error saneado.
 
-### Requirement: Sin almacenamiento remoto del proveedor
-Las llamadas del motor (selección y validación) SHALL usar `generate_from_messages` (chat completions, sin `store=True` ni `previous_response_id`). La persistencia local de checkpoints SHALL NOT exigir almacenamiento remoto. La exigencia de `ADAPTIVE_STATEFUL_DATA_CONTEXT` para activar el motor SHALL ser una condición de gobernanza académica, no una necesidad técnica de `store`.
+### Requirement: Almacenamiento remoto del proveedor desactivado de forma explícita
+Cada llamada a OpenAI del motor LangGraph (clasificación, selección de referencias y juez) SHALL enviar `store=False` de forma explícita en el payload efectivo del SDK; la ausencia del parámetro SHALL NOT considerarse suficiente, porque el valor por defecto documentado difiere entre la referencia de Chat Completions y la guía de migración. El envío SHALL localizarse en el camino del motor (envoltorio `without_provider_storage` y router construido con él solo con el interruptor activo): el payload del agente manual de S12 (`store=True` autorizado aparte), de los demás flujos y de los demás proveedores SHALL NOT cambiar. Los motores SHALL NOT usar la Responses API ni `previous_response_id`. La persistencia local de checkpoints SHALL NOT exigir almacenamiento remoto, y exigir `ADAPTIVE_STATEFUL_DATA_CONTEXT` para activar el motor SHALL ser una condición de gobernanza académica. La documentación SHALL indicar que `store=False` NO equivale a Zero Data Retention y no elimina necesariamente los registros de monitorización de abuso del proveedor.
 
-#### Scenario: Sin store
-- **WHEN** se ejecuta el grafo
-- **THEN** ninguna petición usa la Responses API ni `store=True`.
+#### Scenario: Payload efectivo
+- **WHEN** el motor ejecuta clasificación, selección o juez con OpenAI
+- **THEN** el payload enviado al SDK contiene `store=False` y las llamadas sin el envoltorio no contienen el parámetro.
+
+### Requirement: Límites económicos antes y después de la llamada
+Antes de la llamada de selección, el motor SHALL calcular el peor caso de todos los intentos (tamaño de entrada estimado y techo de salida) con la tarifa configurada y SHALL rechazar la ejecución sin llamar al proveedor si lo supera `AGENT_MAX_COST_USD` o `AGENT_MAX_TOTAL_TOKENS`, o si la tarifa es desconocida. Después, SHALL sumar el consumo medido de todas las completions (reintentos incluidos) y SHALL rechazar un consumo que supere los techos o que no pueda medirse. Estos techos acotan la etapa de selección; el presupuesto total de la campaña (clasificación, embeddings, juez) SHALL ser un tope del operador, controlado con el consumo por etapa.
+
+#### Scenario: Peor caso previo
+- **WHEN** el peor caso supera el techo de coste
+- **THEN** no se realiza ninguna llamada facturable y se devuelve un error saneado.
 
 ### Requirement: Redacción de excepciones en la telemetría
 Antes de que cualquier exportador vea un span, SHALL eliminarse el mensaje, la traza y la descripción de estado de las excepciones registradas (conservando solo su tipo), incluidas las de las instrumentaciones automáticas (un error de PostgreSQL puede citar un parámetro SQL). Los spans de nodo SHALL NOT registrar la excepción, solo su tipo o su `kind` saneado. Un `LOGFIRE_TOKEN` en el entorno SHALL NOT habilitar la exportación sin `LOGFIRE_EXPORT_ENABLED=true`, y el Compose SHALL NOT redeclarar el token.

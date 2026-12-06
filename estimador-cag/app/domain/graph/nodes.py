@@ -22,13 +22,20 @@ import logfire
 import structlog
 from langchain_core.runnables import RunnableConfig
 
+from app.config import ModelPrice
 from app.domain.agent_estimate import assemble_from_selection, review_assembled
 from app.domain.budget_search import BudgetReferenceSearcher
 from app.domain.graph.context import CONTEXT_KEY, RunContext
 from app.domain.graph.state import BudgetMatch, EstimationState, PlannedComponent, RequirementsSummary
+from app.foundation.llm.pricing import token_cost_usd
 from app.generation.agentic.estimate_calculator import normalize_name
+from app.generation.agentic.estimation_agent import estimate_tokens
 from app.generation.agentic.estimation_tools import MAX_QUERY_CHARS, ReferenceSearchError, SearchSpec
-from app.generation.agentic.reference_selection import ReferenceSelector
+from app.generation.agentic.reference_selection import (
+    SELECTION_ATTEMPTS,
+    SELECTION_MAX_TOKENS,
+    ReferenceSelector,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -61,6 +68,9 @@ class GraphDeps:
     max_searches: int = 15
     max_total_tokens: int = 200_000
     max_cost_usd: float = 1.0
+    # Configured price of the selection model (`resolve_price`); without it the worst case is unknown and the call is
+    # refused before it is made (fail closed, like the manual agent).
+    selection_price: ModelPrice | None = None
 
 
 def _run(config: RunnableConfig | None) -> RunContext:
@@ -201,11 +211,24 @@ def make_nodes(deps: GraphDeps) -> dict[str, Node]:
         summary = ""
         if any(candidates.values()):  # no candidates at all: nothing to select, and no call is made
             selector = ReferenceSelector(run.selection_generate, deps.selection_model)
+            # BEFORE the billable call: worst case of every attempt (heuristic input size + the output ceiling).
+            worst_input = sum(estimate_tokens(m["content"]) for m in selector.messages(manifest, candidates))
+            worst_tokens = SELECTION_ATTEMPTS * (worst_input + SELECTION_MAX_TOKENS)
+            worst_cost = token_cost_usd(
+                deps.selection_price, SELECTION_ATTEMPTS * worst_input, SELECTION_ATTEMPTS * SELECTION_MAX_TOKENS
+            )
+            if worst_cost is None:
+                raise GraphFailure("budget_unknown_price")
+            if worst_tokens > deps.max_total_tokens or worst_cost > deps.max_cost_usd:
+                raise GraphFailure("budget_limit_exceeded")
             result = await selector.select(manifest, candidates)
             proposed, summary = result.selection, result.summary
+            # AFTER it: measured consumption of every attempt; a consumption that cannot be measured is refused.
             tokens = sum(c.input_tokens + c.output_tokens for c in result.completions)
             costs = [c.request_cost_usd for c in result.completions]
-            if tokens > deps.max_total_tokens or sum(c for c in costs if c is not None) > deps.max_cost_usd:
+            if any(c is None for c in costs):
+                raise GraphFailure("budget_unknown_consumption")
+            if tokens > deps.max_total_tokens or sum(costs) > deps.max_cost_usd:
                 raise GraphFailure("budget_limit_exceeded")
             if result.unknown_components:
                 errors.append(f"selection_unknown_components:{len(result.unknown_components)}")

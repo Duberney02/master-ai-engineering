@@ -38,6 +38,14 @@ def test_instrumentations_do_not_export_bodies_headers_or_sql_parameters():
     assert report["send_to_logfire"] is False  # the effective Logfire config does not export, token in env or not
     dump = json.dumps([report["attributes"], report["events"], report["status"]])  # also recorded exceptions
     assert SECRET not in dump and "Bearer" not in dump and "sid=" not in dump
+    # Every registered exporter sees the redacted spans, and the redactor runs first.
+    assert report["first_processor"] == "RedactExceptionsProcessor"
+    second = json.dumps([report["second"]["attributes"], report["second"]["events"], report["second"]["status"]])
+    assert SECRET not in second and "Bearer" not in second and "sid=" not in second and "$1 =" not in second
+    assert report["second"]["events"] == report["events"] and report["second"]["status"] == report["status"]
+    for event in report["events"]:
+        assert set(event) <= {"exception.type", "exception.escaped"}  # no message, no stacktrace
+    assert all(not description for description in report["status"])  # no status description (SQL parameters)
     scopes = " ".join(report["scopes"])
     assert "httpx" in scopes and "fastapi" in scopes
     if os.getenv("TEST_DATABASE_URL"):

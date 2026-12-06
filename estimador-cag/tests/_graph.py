@@ -6,6 +6,7 @@ import json
 
 from langgraph.checkpoint.memory import InMemorySaver
 
+from app.config import ModelPrice
 from app.domain.adaptive_estimation import AdaptiveEstimationConductor
 from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
 from app.foundation.llm.wrapper import Completion
@@ -29,13 +30,35 @@ __all__ = ["GraphHarness", "SelectionGenerator", "TRANSCRIPT", "FULL", "ALL_REFS
 class SelectionGenerator:
     """Scripted selector: answers with the ids it is told to (or with everything it was offered)."""
 
-    def __init__(self, by_component: dict[str, list[int]] | None = None, *, summary: str = "Selected."):
+    def __init__(
+        self,
+        by_component: dict[str, list[int]] | None = None,
+        *,
+        summary: str = "Selected.",
+        cost: float | None = 0.001,
+        input_tokens: int = 300,
+        invalid_first: bool = False,
+    ):
         self.by_component = by_component
         self.summary = summary
+        self.cost = cost
+        self.input_tokens = input_tokens
+        self.invalid_first = invalid_first
         self.calls: list[list[dict]] = []
+        self.options: list[dict] = []
 
     async def __call__(self, messages, accept=None, **options) -> Completion:
         self.calls.append(messages)
+        self.options.append(options)
+        if self.invalid_first and len(self.calls) == 1:
+            return Completion(
+                text="not json",
+                model="sel-model",
+                provider="openai",
+                input_tokens=self.input_tokens,
+                output_tokens=80,
+                request_cost_usd=self.cost,
+            )
         offered = json.loads(messages[1]["content"].split("<components>\n", 1)[1].rsplit("\n</components>", 1)[0])
         chosen = (
             self.by_component
@@ -47,9 +70,9 @@ class SelectionGenerator:
             text=json.dumps(body),
             model="sel-model",
             provider="openai",
-            input_tokens=300,
+            input_tokens=self.input_tokens,
             output_tokens=80,
-            request_cost_usd=0.001,
+            request_cost_usd=self.cost,
         )
 
 
@@ -65,6 +88,7 @@ class GraphHarness:
         self.classifier = classifier or ClassifierGenerator(COMPLEX_CLASSIFICATION)
         self.selector = selector or SelectionGenerator()
         self.searcher_calls: list[str] = []
+        self.generate_options: list[dict] = []
         self.refs = refs if refs is not None else ALL_REFS
         inner = Searcher(self.refs)
         outer = self
@@ -75,7 +99,12 @@ class GraphHarness:
                 return await inner.search(spec)
 
         self.saver = checkpointer or InMemorySaver()
-        self.graph = build_graph(self.saver, GraphDeps(searcher=SpySearcher(), selection_model="sel-model"))
+        self.graph = build_graph(
+            self.saver,
+            GraphDeps(
+                searcher=SpySearcher(), selection_model="sel-model", selection_price=ModelPrice(input=0.25, output=2.0)
+            ),
+        )
         self.engine = LangGraphEstimationEngine(self.graph, selection_model="sel-model")
         self.rag_generator = ScriptedGenerator()
         self.idempotency = IdempotencyStore(ttl=60)
@@ -100,6 +129,7 @@ class GraphHarness:
 
     async def _generate(self, messages, accept=None, **options):
         # Base generator of the conductor: the selection prompt goes to the selector, anything else (judge) to RAG's.
+        self.generate_options.append(options)
         if messages and "select which retrieved historical references" in messages[0]["content"]:
             return await self.selector(messages, accept, **options)
         return await self.rag_generator(messages, accept, **options)

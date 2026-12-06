@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from app.config import ModelPrice
 from app.domain.adaptive_estimation import AdaptiveEstimationError
 from app.domain.graph import NODE_NAMES, EstimationState, GraphDeps, QualityParams, RunContext
 from app.domain.graph.nodes import make_nodes
@@ -27,6 +28,7 @@ from tests._adaptive import (
 from tests._agent_scope import ANALYTICS, BACKEND, FULL, MOBILE, SAP, Searcher
 from tests._graph import ALL_REFS, TRANSCRIPT, GraphHarness, SelectionGenerator
 
+PRICE = ModelPrice(input=0.25, output=2.0)
 pytestmark = pytest.mark.filterwarnings("ignore:No logs or spans will be created")
 
 
@@ -93,7 +95,7 @@ async def test_ac03_nodes_do_not_mutate_and_return_partial_updates():
     h = GraphHarness()
     router = ComplexityRouter(h.cfg, ClassifierGenerator(COMPLEX_CLASSIFICATION))
     routed = await router.classify(TRANSCRIPT)
-    nodes = make_nodes(GraphDeps(searcher=Searcher(ALL_REFS), selection_model="sel-model"))
+    nodes = make_nodes(GraphDeps(searcher=Searcher(ALL_REFS), selection_model="sel-model", selection_price=PRICE))
     run = RunContext(
         routed=routed,
         thread_id="t",
@@ -304,7 +306,16 @@ async def test_ac12_offline_one_span_per_node_and_no_sensitive_content(capfire):
     last = spans[-1]["attributes"]
     assert last["validation_status"] == "validated" and last["component_count"] == 4 and last["reference_count"] == 8
     dump = repr(capfire.exporter.exported_spans_as_dict())
-    for secret in ("business backend", "SAP ERP", "couriers", "Scope of the", "Estimated hours"):
+    for secret in (
+        "business backend",
+        "SAP ERP",
+        "couriers",
+        "Scope of the",
+        "Estimated hours",
+        "select which retrieved",  # the selection prompt
+        "Selected.",  # the provider answer
+        "Component:",  # reference text
+    ):
         assert secret.lower() not in dump.lower()
 
 
@@ -386,13 +397,13 @@ async def test_review_technical_ceilings_are_enforced():
     h.graph = None
     from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
 
-    deps = GraphDeps(searcher=Searcher(ALL_REFS), selection_model="m", max_searches=3)
+    deps = GraphDeps(searcher=Searcher(ALL_REFS), selection_model="m", max_searches=3, selection_price=PRICE)
     h.conductor._graph_engine = LangGraphEstimationEngine(build_graph(h.saver, deps))
     with pytest.raises(AdaptiveEstimationError) as err:
         await _run(h)
     assert err.value.kind == "graph_search_limit_exceeded"
     assert ComponentManifest is not None
-    deps = GraphDeps(searcher=Searcher(ALL_REFS), selection_model="m", max_cost_usd=0.0001)
+    deps = GraphDeps(searcher=Searcher(ALL_REFS), selection_model="m", max_cost_usd=0.0001, selection_price=PRICE)
     h.conductor._graph_engine = LangGraphEstimationEngine(build_graph(h.saver, deps))
     with pytest.raises(AdaptiveEstimationError) as err:
         await _run(h)

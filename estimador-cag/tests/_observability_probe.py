@@ -24,6 +24,7 @@ SECRET = "TOP-SECRET-CLIENT-NAME"
 
 async def main() -> None:
     exporter = InMemorySpanExporter()
+    second = InMemorySpanExporter()  # a second registered exporter must receive the same redacted spans
     app = FastAPI()
 
     @app.post("/echo")
@@ -31,7 +32,9 @@ async def main() -> None:
         return {"ok": True}
 
     cfg = Settings(_env_file=None, logfire_token=SecretStr("pylf_v1_fake_token_for_tests"))
-    exported = configure_observability(cfg, app, span_processors=[SimpleSpanProcessor(exporter)])
+    exported = configure_observability(
+        cfg, app, span_processors=[SimpleSpanProcessor(exporter), SimpleSpanProcessor(second)]
+    )
     headers = {"Authorization": f"Bearer {SECRET}", "Cookie": f"sid={SECRET}"}
 
     # Local server on the loopback (default transport, which is the one the instrumentation wraps).
@@ -80,6 +83,16 @@ async def main() -> None:
                 "attributes": [dict(s.attributes or {}) for s in spans],
                 "events": [{k: str(v) for k, v in dict(e.attributes or {}).items()} for s in spans for e in s.events],
                 "status": [s.status.description for s in spans],
+                "second": {
+                    "attributes": [dict(s.attributes or {}) for s in second.get_finished_spans()],
+                    "events": [
+                        {k: str(v) for k, v in dict(e.attributes or {}).items()}
+                        for s in second.get_finished_spans()
+                        for e in s.events
+                    ],
+                    "status": [s.status.description for s in second.get_finished_spans()],
+                },
+                "first_processor": type(logfire.DEFAULT_LOGFIRE_INSTANCE.config.additional_span_processors[0]).__name__,
                 "send_to_logfire": bool(logfire.DEFAULT_LOGFIRE_INSTANCE.config.send_to_logfire),
                 "scopes": sorted({s.instrumentation_scope.name for s in spans if s.instrumentation_scope}),
             },

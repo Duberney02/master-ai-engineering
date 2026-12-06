@@ -207,14 +207,12 @@ Cada ejecución SHALL producir una traza interna con, por paso: el resumen de ra
 - **WHEN** se ejecuta el arnés con el cliente falso
 - **THEN** devuelve la `Estimate` y la traza completa de todos los pasos.
 
-
 ### Requirement: Cancelación y plazos
 La cancelación de la solicitud (desconexión del cliente) SHALL propagarse por `asyncio` hasta la llamada pendiente a `client.responses.create`, SHALL liberar al proveedor y SHALL NOT persistir resultados parciales; una escritura ya confirmada MAY conservarse. El agente SHALL respetar su propio plazo por debajo de los plazos de Go.
 
 #### Scenario: Desconexión durante el bucle
 - **WHEN** el cliente se desconecta con una llamada al proveedor en curso
 - **THEN** la tarea se cancela, no se invoca otra tool ni otra llamada y no se almacena la estimación en la caché de idempotencia.
-
 
 ### Requirement: Privacidad de la modalidad con estado
 El agente SHALL usar `previous_response_id`, lo que implica `store=True` y la retención de la conversación por el proveedor. Las ejecuciones reales de esa modalidad SHALL limitarse a datos académicos o sintéticos expresamente autorizados por el propietario; el sistema SHALL NOT habilitarla de forma indiscriminada para transcripciones comerciales (el conductor está apagado por defecto), y cada ejecución SHALL registrar `store=true`. La alternativa sin estado (`store=False` con reenvío de los ítems de salida y `reasoning.encrypted_content`) SHALL permanecer documentada y no implementada hasta decisión expresa.
@@ -262,3 +260,10 @@ La actividad de depuración del agente SHALL tratar el máximo de cinco ejecucio
 #### Scenario: Resultado incompleto
 - **WHEN** una ejecución termina con `completed` pero deja un componente sin presupuesto
 - **THEN** la actividad continúa hasta una ejecución suficiente o un límite.
+
+### Requirement: Alcance del agente manual frente a LangGraph
+El bucle `EstimationAgent` de Session 12 SHALL permanecer sin frameworks de agentes y SHALL conservarse como motor por defecto. El workflow LangGraph de Session 13 es un motor distinto y coexistente, activado de forma explícita, que no modifica los requisitos del bucle manual. El ensamblado verificable MAY factorizarse en una primitiva compartida, sin cambiar las garantías existentes.
+
+#### Scenario: Coexistencia
+- **WHEN** el interruptor de LangGraph está apagado o la estimación no es compleja
+- **THEN** el agente manual se comporta como antes y sin dependencias de LangGraph en su ruta.

@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _OPENAI_DEFAULT = "gpt-4o-mini"
@@ -195,6 +195,15 @@ class Settings(BaseSettings):
     # the agent stops before any stateful call (no silent fallback to RAG).
     adaptive_stateful_data_context: Literal["academic", "synthetic"] | None = None
     adaptive_stateful_authorization_reference: str | None = Field(default=None, min_length=1, max_length=200)
+    # LangGraph orchestration (Session 13). Academic switch, off by default. It does NOT select a strategy: the router
+    # still decides; with it on, a complex estimation is delegated to the LangGraph engine (no silent fallback between
+    # engines). Checkpoints go to the AI PostgreSQL (`DATABASE_URL`) with a small pool of its own.
+    langgraph_orchestration_enabled: bool = False
+    langgraph_checkpoint_pool_max_size: int = Field(default=2, ge=1, le=2)
+    # Logfire (Session 13). The token is a secret and sending telemetry is a SEPARATE authorization: without
+    # `LOGFIRE_EXPORT_ENABLED=true` nothing leaves the process even if a token is present.
+    logfire_token: SecretStr | None = None
+    logfire_export_enabled: bool = False
     # Projection of hours into EUR and nominal weeks (Estimate -> EstimationResult). No defaults in code: they are
     # explicit parameters of the academic environment (proposed 60 EUR/h, 1 FTE, 40 h/week), not verified
     # commercial rates. Required only when the adaptive conductor is enabled.
@@ -241,6 +250,15 @@ class Settings(BaseSettings):
             raise ValueError(
                 "ADAPTIVE_STATEFUL_DATA_CONTEXT and ADAPTIVE_STATEFUL_AUTHORIZATION_REFERENCE must be set together"
             )
+        if self.langgraph_orchestration_enabled:
+            graph_required = {
+                "ADAPTIVE_ESTIMATION_ENABLED": self.adaptive_estimation_enabled or None,
+                "DATABASE_URL": self.database_url,
+                "ADAPTIVE_STATEFUL_DATA_CONTEXT": self.adaptive_stateful_data_context,
+            }
+            missing_graph = [name for name, value in graph_required.items() if not value]
+            if missing_graph:
+                raise ValueError(f"LANGGRAPH_ORCHESTRATION_ENABLED requires: {', '.join(missing_graph)}")
         if not self.adaptive_estimation_enabled:
             return self
         required = {

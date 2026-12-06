@@ -90,6 +90,11 @@ SAFE_FIELDS = frozenset(
         "candidates_evaluated",
         "top_k",
         "distance_threshold",
+        # Orquestación LangGraph (Sesión 13): motor, hilo, nodo y estado; nunca contenido.
+        "engine",
+        "thread_id",
+        "graph_status",
+        "node",
     }
 )
 

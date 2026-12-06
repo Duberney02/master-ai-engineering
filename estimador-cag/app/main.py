@@ -24,8 +24,9 @@ from app.api.rate_limiting import limiter, rate_limit_exceeded_handler
 from app.api.request_id import request_id_middleware
 from app.api.search import router as search_router
 from app.config import get_settings
-from app.dependencies import close_history
+from app.dependencies import close_graph_resources, close_history, open_graph_resources
 from app.foundation.guardrails.input import GuardrailViolation
+from app.foundation.observability import configure_observability
 from app.foundation.persistence.database import close_engine
 from app.logging_config import configure_logging
 
@@ -59,7 +60,12 @@ async def lifespan(app: FastAPI):
         model=settings.effective_model(),
     )
     _log_catalog()
+    # Sesión 13: solo con LANGGRAPH_ORCHESTRATION_ENABLED; apagado no se crea ningún recurso de LangGraph. La
+    # observabilidad ya se configuró al crear la aplicación (ver más abajo); aquí solo el ciclo de vida asíncrono.
+    if settings.langgraph_orchestration_enabled:
+        app.state.estimation_graph = await open_graph_resources(settings)
     yield
+    await close_graph_resources()
     await close_history()
     await close_engine()
 
@@ -75,6 +81,16 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+
+# Sesión 13: Logfire y la instrumentación de FastAPI se configuran AL CREAR la aplicación (antes de que se construya la
+# pila de middleware; dentro del `lifespan` no se crearía el span HTTP). Solo con LANGGRAPH_ORCHESTRATION_ENABLED; sin
+# conexiones: el pool y el grafo se abren en el `lifespan`. Un fallo de configuración se informa en el arranque.
+try:
+    _settings_at_creation = get_settings()
+    if _settings_at_creation.langgraph_orchestration_enabled:
+        configure_observability(_settings_at_creation, app)
+except Exception as exc:  # noqa: BLE001
+    logger.error("observability_configuration_failed", error_type=type(exc).__name__)
 
 app.include_router(project_estimations.router, prefix="/api/v1", tags=["estimations"])
 app.include_router(prompts.router, prefix="/api/v1", tags=["prompts"])

@@ -496,6 +496,7 @@ async def generate_from_messages(
     accept: Callable[[str], bool] | None = None,
     max_tokens: int | None = None,
     model: str | None = None,
+    store: bool | None = None,
 ) -> _Completion:
     """Como `generate_from_prompts` para una conversación: `messages` empieza por el mensaje `system`
     y sigue con los turnos `user`/`assistant` (el último, del usuario). Misma política de proveedor.
@@ -510,7 +511,21 @@ async def generate_from_messages(
         model or settings.effective_model(),
         max_tokens=max_tokens,
         accept=accept,
+        store=store,
     )
+
+
+def without_provider_storage(generate):
+    """Envuelve un generador para que CADA llamada OpenAI lleve `store=False` explícito (campaña LangGraph).
+
+    Los demás proveedores lo ignoran y el resto de flujos no usan este envoltorio, así que su payload no cambia."""
+
+    async def wrapped(*args, **kwargs):
+        kwargs["store"] = False
+        return await generate(*args, **kwargs)
+
+    wrapped.provider_storage_disabled = True  # type: ignore[attr-defined]
+    return wrapped
 
 
 async def generate_from_prompts_stream(
@@ -567,11 +582,12 @@ async def _complete(
     thinking_budget: int | None = None,
     allow_fallback: bool = True,
     accept: Callable[[str], bool] | None = None,
+    store: bool | None = None,
 ) -> _Completion:
     async def call(provider, target_model):
         selected = settings.model_copy(update={"llm_provider": provider})
         if provider == "openai":
-            return await _call_openai(system_prompt, user_message, selected, target_model, max_tokens)
+            return await _call_openai(system_prompt, user_message, selected, target_model, max_tokens, store)
         return await _call_anthropic(system_prompt, user_message, selected, target_model, max_tokens, thinking_budget)
 
     return await LLMWrapper(settings).complete(
@@ -658,6 +674,7 @@ async def _call_openai(
     settings: Settings,
     model: str,
     max_tokens: int | None,
+    store: bool | None = None,
 ) -> _Completion:
     client = AsyncOpenAI(
         api_key=settings.openai_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
@@ -665,6 +682,11 @@ async def _call_openai(
     kwargs: dict = {}
     if max_tokens is not None:
         kwargs["max_completion_tokens"] = max_tokens
+    if store is not None:
+        # Explicit, never implied by omission: the provider's default for Chat Completions differs between its
+        # reference and its migration guide. `store=False` is NOT Zero Data Retention (abuse-monitoring logs may
+        # remain).
+        kwargs["store"] = store
     try:
         response = await client.chat.completions.create(
             model=model,

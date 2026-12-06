@@ -1363,3 +1363,31 @@ Sin gasto: `scripts/run_agent_s12.py --stub` ejecuta el conductor con dobles (pr
 generalizar (un caso complejo; 14 casos sintéticos con correspondencia por palabras clave). El corpus (15 presupuestos) no cubre SAP ni
 aplicaciones móviles: esos componentes quedan `unbudgeted`. La tarea 1.4 (relevancia del retrieval híbrido + reranking) **sigue en FAIL
 semántico** y no está resuelta. El trabajo pendiente está en [`ROADMAP.md`](../ROADMAP.md).
+
+### Orquestación LangGraph (sesión 13)
+
+Motor **opcional y académico** para la estimación compleja, con `LANGGRAPH_ORCHESTRATION_ENABLED=false` por defecto (no es un selector
+de estrategia: el Complexity Router sigue decidiendo). Con el interruptor activo, `ADAPTIVE_ESTIMATION_ENABLED` activo y el contexto
+stateful académico, una estimación que el router clasifica como compleja se delega en un grafo secuencial de cinco nodos; el agente
+manual de S12 se conserva sin cambios y no hay fallback silencioso entre motores. Diseño y reglas: [`ARCHITECTURE.md` §5c](ARCHITECTURE.md).
+
+- **Grafo** (`app/domain/graph/`): `extract_requirements → classify_components → search_budgets → generate_estimate →
+  validate_and_consolidate`. Extracción única (la clasificación y el manifiesto del router), estado tipado con reducers acumuladores,
+  `RunContext` independiente por ejecución (ledger y recursos no serializables fuera del estado), cálculo determinista con la primitiva
+  de ensamblado compartida con S12 y estado interno `validated | needs_review` (no forma parte de ningún contrato HTTP).
+- **Persistencia**: `AsyncPostgresSaver` en el PostgreSQL de IA, un `thread_id` nuevo por ejecución efectiva. Sin reanudación, sin
+  endpoints de checkpoints. Los checkpoints contienen la transcripción de entrada: solo datos académicos o sintéticos; borrar un campo
+  del estado actual no elimina sus valores de checkpoints anteriores.
+- **Observabilidad**: Logfire (`LOGFIRE_EXPORT_ENABLED=false` por defecto; el token solo en `estimador-cag/.env`). Traza:
+  `POST` HTTP ▸ `graph.run` ▸ cinco `graph.node`. Privacidad por minimización y saneamiento: mapper de FastAPI que descarta argumentos y
+  errores, redactor de excepciones y de cadenas de consulta; `store=False` explícito en las llamadas OpenAI del motor.
+- **Límites**: techos de búsquedas, tokens y coste de la etapa de selección (peor caso antes y consumo medido después); el presupuesto
+  total de una campaña lo controla el operador. Los embeddings de consulta no tienen consumo medido.
+- **Resultado académico**: dos ejecuciones reales (2026-12-06) con la transcripción compleja aprobada terminaron `needs_review`, con
+  confianza baja y cobertura parcial (2 y 1 de 4 componentes con referencias; SAP y app móvil sin presupuesto). El éxito de la
+  orquestación no acredita calidad semántica ni preparación para producción. Nivel 3 (ramas condicionales, revisión, reanudación)
+  pospuesto. Evidencia: `openspec/changes/archive/*-session-13-langgraph-orchestration/verification.md`.
+- **Trazas en Logfire** (retención de 30 días; expiración estimada el **5 de enero de 2027**): ejecución 1
+  `01a24bdbbea922ef3529cb3f08f7eb7f` (contiene la fuga original, ya remediada) y ejecución 2 `01a24c0c56b4071e2ab349ef59949520`.
+  Localización: dashboard del proyecto `master-ai-engineering`, buscar por Trace ID o por el atributo `thread_id`. El enlace directo
+  depende de la organización del propietario y queda **pendiente de proporcionar por el propietario** si el entregable lo exige.

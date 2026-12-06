@@ -28,3 +28,12 @@
 - [x] 6.1 Documentar contenido persistido, ciclo de vida, retención y autorizaciones separadas en `ARCHITECTURE.md`/`README.md`.
 - [x] 6.2 Matriz AC01–AC15 en `verification.md`; AC12 y AC14 quedan pendientes de autorización real.
 - [x] 6.3 `api-test`, `api-lint`, `web-test`, `web-lint`, `react-test` y `openspec validate --all --strict`.
+
+## 7. Campaña real, remediación y cierre
+- [x] 7.1 Corregir la correlación de la traza (span `graph.run`, instrumentación temprana de FastAPI) y acreditar TRACE-01–10 (§8 de `verification.md`).
+- [x] 7.2 Remediar la fuga de privacidad del span HTTP y acreditar PRIV-01–10 (§10).
+- [x] 7.3 Una ingesta y dos ejecuciones reales acotadas por presupuesto, con evidencia de PostgreSQL y de la traza (§9 y §11).
+- [x] 7.4 Aceptación del propietario (AI-05/AI-06) con verificación remota de la traza (§12).
+
+## 8. Fuera de alcance (pospuesto por decisión D09/D11, no implementado)
+- Nivel 3 opcional: `add_conditional_edges`, `flag_for_review`, nuevas ramas del workflow, HITL y reanudación automática. Los niveles obligatorios 1 y 2 están aceptados.

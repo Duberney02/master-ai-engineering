@@ -418,3 +418,51 @@ Presupuesto USD 0,50 → saldo ≈ 0,48. Ejecuciones reales del endpoint: **2 de
 
 ### 11.7 Estado operativo final
 Exportación Logfire deshabilitada (`LOGFIRE_EXPORT_ENABLED=false` en el entorno de campaña; `estimador-cag/.env` sin cambios); servicios `s13-campaign` detenidos con `stop`, sumidero eliminado; volúmenes `s13-campaign_postgres_data` y `s13-campaign_redis_data` preservados (corpus y 2 hilos de checkpoints); sin procesos de campaña activos. Datos locales: `scratchpad/campaign/otel/spans.jsonl` (ejecución 1, **contiene la transcripción**, 600) y `otel2/spans.jsonl` (ejecución 2, saneado por el redactor, 700/600), `run*.out` (respuestas), todos fuera del repositorio; no se ha eliminado nada. Limitación: la clasificación no es determinista, el redactor usa atributos privados de OpenTelemetry y los embeddings de consulta no tienen consumo medido.
+
+
+## 12. Aceptación del propietario y cierre (AI-05/AI-06/AI-07)
+
+Fecha de cierre: 2026-12-06. El propietario revisó el informe de implementación mediante AI-05 y AI-06, **aceptó los niveles obligatorios 1 y 2** y autorizó el cierre (AI-07). Decisiones: **D11** nivel 3 pospuesto (no se implementan ramas condicionales, `flag_for_review`, HITL, reanudación ni otras capacidades opcionales; queda voluntariamente fuera del alcance); **D12** eliminar el archivo OTLP crudo local de la ejecución 1; **D13** eliminar los checkpoints de los dos hilos de campaña; **D14** limpiar el Redis del proyecto `s13-campaign`; **D15** conservar el corpus académico; **D16** sincronizar, archivar, publicar la rama y abrir el Pull Request (sin merge). Las trazas remotas de Logfire se conservan hasta su expiración natural (retención de 30 días; estimada el 2027-01-05).
+
+### 12.1 Procedencia de la evidencia
+- **Obtenida por herramientas de prueba** (en este repositorio): suites, sondas PRIV/TRACE, sumidero OTLP local, consultas de recuentos de PostgreSQL, registros de la aplicación, hashes.
+- **Proporcionada por el propietario** (no reproducible desde el repositorio; sin capturas ni enlaces fabricados): la inspección en el dashboard de Logfire de la traza de la ejecución 2 (listado de spans y atributos del span HTTP, abajo).
+
+### 12.2 Verificación remota de la traza (ejecución 2, Trace ID `01a24c0c56b4071e2ab349ef59949520`)
+Listado confirmado por el propietario en Logfire: `POST /v1/estimate/from-transcript` — HTTP 200, 34,1 s; `graph.run` 13,0 s; `graph.node extract_requirements` 209 µs; `classify_components` 253 µs; `search_budgets` 2,03 s; `generate_estimate` 10,9 s; `validate_and_consolidate` 896 µs; la interfaz mostraba **68 spans** en la traza. La jerarquía padre-hijo (HTTP ▸ `graph.run` ▸ nodos) se acredita con los `parent_span_id` del sumidero local (§11.4). **AC12: PASS.**
+**Atributos del span HTTP remoto** (según el propietario): `fastapi.arguments.end_timestamp`, `fastapi.arguments.start_timestamp`, `fastapi.endpoint_function.end_timestamp`, `fastapi.endpoint_function.start_timestamp`, `fastapi.route.name`, `fastapi.route.operation_id`, `http.flavor`, `http.host`, `http.method`, `http.route`, `http.scheme`, `http.server_name`, `http.status_code`, `http.target`, `http.url`, `http.user_agent`, `net.host.port`, `net.peer.ip`, `net.peer.port`. Confirmado: **ausencia** de `fastapi.arguments.values`, `fastapi.arguments.errors`, transcripción, cuerpo HTTP, credenciales y cabeceras sensibles y parámetros de consulta; se conservan los metadatos HTTP y temporales (`start_timestamp`/`end_timestamp` son metadatos temporales, no argumentos). Junto con PRIV-01–10, TRACE-01–10 y la inspección local del payload, queda **acreditada la remediación** para el alcance académico. **No** es una certificación general de seguridad para producción.
+
+### 12.3 Reconciliación de recuentos de spans (solo con la evidencia local existente, sin llamadas nuevas)
+| Cifra | Origen | Qué cuenta |
+|---|---|---|
+| 68 | Interfaz de Logfire (propietario) | spans de la traza `01a24c0c…` vistos en el dashboard |
+| 69 | Sumidero local, mismo Trace ID | 1 HTTP + 1 `graph.run` + 5 `graph.node` + 62 automáticos (6 httpx, 21 psycopg, 35 asyncpg) |
+| 63 | Informe anterior | **automáticos incluyendo el span HTTP** (62 de base de datos/httpx + 1 HTTP), sin `graph.*`: 63 + 6 = 69 |
+| 79 → 81 | Sumidero local completo | los 69 de la traza + 10 → 12 spans de **otras 12 trazas** (peticiones `GET /health` y consultas de arranque/cierre del servicio); el recuento creció de 79 a 81 por las comprobaciones de salud posteriores al análisis |
+Resuelto: 63, 69 y 79/81 corresponden a conjuntos distintos (con/sin spans `graph.*`, y traza concreta frente a todo el sumidero). **Discrepancia residual:** el dashboard muestra **1 span menos (68)** que el sumidero local (69) para la misma traza. No se pudo verificar la causa (la API de lectura de Logfire no está disponible con el token de escritura); no se afirma ninguna explicación. Ningún criterio depende de ese span: los cinco nodos, `graph.run` y el span HTTP están en la lista remota confirmada.
+
+### 12.4 Matriz definitiva (revisión del propietario; el FAIL histórico de AC13 se conserva)
+| ID | Resultado | Evidencia principal |
+|---|---|---|
+| S13-AC01…AC11, AC15 | **PASS** | §3, §4 y §8–§11: suites offline, PostgreSQL real, regresión 3048 passed / 8 skipped históricos; Go y React verdes |
+| S13-AC12 | **PASS** | Trazas real y local (§11.4, §12.2): span HTTP, `graph.run`, cinco nodos, mismo Trace ID, verificación remota del propietario |
+| S13-AC13 | **PASS — remediación acreditada** | **Historial: FAIL en la ejecución 1** (transcripción exportada en `fastapi.arguments.values`; exportación detenida a las 14:58:42 UTC); PRIV-01–10 (12 pruebas), contenido real de la ejecución 2 limpio y verificación remota del propietario |
+| S13-AC14 | **PASS — orquestación** | Dos ejecuciones reales con el contrato vigente, checkpoints y consumo; **no** acredita calidad semántica ni suficiencia de evidencia: ambas `needs_review`, confianza baja, cobertura parcial |
+Los subtotales conocidos (45,9 y 24,4 días-persona) no son la estimación total del proyecto. La variabilidad entre ejecuciones (2 frente a 1 de 4 componentes con referencias; nombres de componentes distintos) se conserva sin elegir la mejor.
+
+### 12.5 Evidencia local conservada (hashes SHA-256; fuera de Git salvo indicación)
+| Artefacto | SHA-256 | Tamaño |
+|---|---|---|
+| `data/budgets_sample.json` (corpus) | `64c2a2372a3cf30c55fcc8d7aaf04c73b9caea64dcb474348eeb6d5253970392` | 25 020 B |
+| `data/complexity_router/transcripts/c02_academic_complex.txt` | `cc8cd536db246b2d5b189e746c990927c8c4d71abab2eee91fe2dc8ef5303c35` | 2 994 B |
+| OTLP crudo de la ejecución 1 (`otel/spans.jsonl`, 600; **contiene la transcripción académica**) | `c12b358362dcdec7d0854ea72b6a68bb4340a27c348cd19a7ffe78e65cc5d4dc` | 223 084 B |
+| OTLP saneado de la ejecución 2 (`otel2/spans.jsonl`) | `f584e204ca1158c2e91ba7aeb783194fd2cc716f064146e400900429d5441508` | 62 559 B |
+| Traza saneada ejecución 1 (`.verification/s13/real-run1-trace.sanitized.json`) | `2a0a713528cf3f78d9e8f3fa7ae4b14e48533cb84fcdb434db8310f995be46a2` | 18 875 B |
+| Traza saneada ejecución 2 (`.verification/s13/real-run2-trace.sanitized.json`) | `8576d95ae0128015b63642a3b15b749f2bd375476268be77541290fcd3970046` | 18 474 B |
+| Respuestas de las ejecuciones 1 y 2 (`run1.out`, `run2.out`) | `b2856a36…618ca3`, `ea98961a…8d04c7` | 4 084 B, 3 912 B |
+| Evidencia de PostgreSQL 1 y 2 | `30d67ddc…b1fa`, `c2f06cff…4b15` | 772 B, 653 B |
+| Ingesta (salida y consumo) | `b8e885da…c0ea`, `0ae20fdf…ed03` | 878 B, 75 B |
+Identificadores: ejecución 1 — Trace `01a24bdbbea922ef3529cb3f08f7eb7f`, thread `860c576a-50e0-465e-a87b-f65599784bef`, request `s13-campaign-run1`; ejecución 2 — Trace `01a24c0c56b4071e2ab349ef59949520`, thread `e56f2172-0f46-40c0-9940-3172013bc7ac`, request `s13-campaign-run2`. Configuración efectiva no sensible: ver §9.2 y §11 (gpt-5-mini-2025-08-07, text-embedding-3-small 1 536 dim., retrieval vectorial, top-k 5, umbral 0,6, sin reranker, gate apagado, `LLM_RETRIES=0`, `store=False`, tarifa conservadora 0,45/3,60 en el entorno de campaña). Resultados de pruebas: §10 y §4 (3048 passed / 8 skipped históricos; PRIV 12; TRACE 11; fallo histórico S12 reproducido en la línea base). **Esta evidencia no se repitió durante el cierre** (cero ejecuciones nuevas).
+
+### 12.6 Consumo (sin cambios en el cierre)
+Ingestas 1, ejecuciones reales 2, presupuesto USD 0,50; **Standard ≈ 0,0105 y conservador ≈ 0,0188** USD calculados a partir de tokens medidos (no es facturación del proveedor; los embeddings de consulta no tienen consumo medido); saldo conservador ≈ 0,4812; ejecuciones restantes autorizadas: 0. Durante el cierre: 0 llamadas facturables y 0 exportaciones externas.

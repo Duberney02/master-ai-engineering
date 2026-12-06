@@ -1,6 +1,6 @@
 # Roadmap
 
-Backlog de trabajo futuro surgido de la Sesión 12 y de su cierre refinado (`session-12-selective-agent-recovery`). **No son cambios OpenSpec activos** ni hay ramas ni implementación iniciadas.
+Backlog de trabajo futuro surgido de la Sesión 12, de su cierre refinado (`session-12-selective-agent-recovery`) y de la Sesión 13 (`session-13-langgraph-orchestration`). **No son cambios OpenSpec activos** ni hay ramas ni implementación iniciadas.
 Cada tarea trasladada conserva su requisito original y **no está acreditada**.
 
 | ID | Feature | Objetivo | Trabajo trasladado | Reutiliza |
@@ -29,6 +29,22 @@ Selective Agent Task Recovery se conserva como **capacidad académica experiment
 
 - Posible extracción de los controles comunes del Agent Loop (hoy `TaskRecoveryAgent` reutiliza miembros privados de `EstimationAgent` mediante `_PolicyHost`). Es deuda técnica, no una feature independiente.
 
+## Hallazgos de Session 13 (LangGraph) y su relación con el backlog
+
+Session 13 se cerró con los niveles 1 y 2 aceptados; el nivel 3 (ramas condicionales, `flag_for_review`, HITL, reanudación) quedó **pospuesto** voluntariamente. No se crearon features nuevas ni se amplió el alcance de F01–F10:
+
+| Hallazgo | Feature relacionada |
+|---|---|
+| El retrieval devolvió 5/0/3/3 y 5/0/2/0 resultados en dos ejecuciones idénticas; estabilidad y relevancia | F01 |
+| Cobertura histórica insuficiente para SAP y app móvil (sin presupuesto en ambas ejecuciones) | F02 |
+| Resultado semántico distinto entre ejecuciones (2 frente a 1 de 4 componentes con referencias); falta evaluación sistemática | F03 |
+| Los embeddings de consulta no tienen consumo medido; el techo del grafo solo acota la selección | F04 |
+| Los nombres y el manifiesto de componentes varían entre ejecuciones (clasificación no determinista) | F05 |
+| Persistencia de checkpoints con transcripción, sin retención ni reanudación; preparación operativa | F06 |
+| `gpt-5-mini` se retira el 2026-12-11 | F10 |
+
+Deuda técnica registrada: el redactor de spans escribe atributos privados de `ReadableSpan` (frágil ante actualizaciones de OpenTelemetry); `test_s12_campaign.py:1271` falla de forma preexistente (reproducido en la línea base `d706443`); no hay reanudación automática; la reproducibilidad es estructural, no semántica; incidente de privacidad (exportación del cuerpo de la petición en el span HTTP) detectado en la primera ejecución real y remediado (PRIV-01–10); las campañas académicas usan una transcripción sintética y un corpus de 52 componentes.
+
 ## Siguiente actividad prevista
 
-- **Session 13 Pre-work — LangGraph Orchestration** (`session-13-langgraph-orchestration`). Solo comenzará tras la revisión del cierre de Session 12 Refined, la autorización del merge y la confirmación de la integración remota.
+- Revisión independiente del Pull Request de Session 13 y, si se autoriza, su merge. A continuación, la selección del siguiente trabajo entre F01–F10 por parte del propietario.

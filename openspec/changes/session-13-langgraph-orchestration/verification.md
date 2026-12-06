@@ -247,4 +247,48 @@ Consultas de checkpoints: las de §5.4 (solo metadatos y recuentos).
 **Logfire (proyecto del propietario):** crear el proyecto y un *write token* propio; confirmar el plan y la **retención** del proyecto (no verificable desde el repositorio); exportación únicamente de los metadatos saneados descritos en §5.5 con `LOGFIRE_EXPORT_ENABLED=true`. No se solicitó ni se imprimió ningún token ni clave.
 
 ### 7.8 Estado final de la matriz
-AC01–AC11, AC13 y AC15: **PASS**. AC12 y AC14: **PENDING**. Bloqueos para pasar a la campaña real: (1) decisión sobre los modelos antes del 11-dic-2026 (retirada de gpt-5/gpt-5-mini); (2) autorizaciones de §2; (3) confirmar tarifa de embeddings y retención de Logfire; (4) aprobar la ingesta nueva (≈ USD 0,0004 como máximo).
+AC01–AC11, AC13 y AC15: **PASS**. AC12 y AC14: **PENDING** (AC12: corrección y regresión offline hechas, §8; falta la traza real). Bloqueos para pasar a la campaña real: (1) decisión sobre los modelos antes del 11-dic-2026 (retirada de gpt-5/gpt-5-mini); (2) autorizaciones de §2; (3) confirmar tarifa de embeddings y retención de Logfire; (4) aprobar la ingesta nueva (≈ USD 0,0004 como máximo).
+
+
+## 8. Corrección de trazabilidad (AC12) — antes de la campaña real
+
+**SHA anterior:** `fa5c84ee9f11bad8ac071f7cf6d3e12e0de1cfaa`. **Consumo acumulado: USD 0,00** (0 ingestas, 0 ejecuciones reales, exportación Logfire apagada durante todo el trabajo).
+
+### 8.1 Defecto y causa raíz
+Al preparar la campaña se comprobó que los cinco spans `graph.node` no formarían una traza: salían como **cinco trazas distintas**, sin span HTTP. **Causa raíz:** `logfire.instrument_fastapi(app)` se llamaba dentro del `lifespan`; con ASGI la pila de middleware ya está construida cuando arranca el `lifespan`, así que el middleware de OpenTelemetry no se aplica y no existe span HTTP; además los spans de nodo no tenían un padre común. Las pruebas offline previas comprobaban nombres, orden y atributos, no la jerarquía (hueco de prueba).
+**Reproducción conservada:** sonda aislada (misma estructura: `lifespan` que configura e instrumenta; una ruta con un span interno) → `200`, un único span `child` **sin padre** y ningún span HTTP. Además, las nuevas pruebas TRACE ejecutadas con las versiones defectuosas: sin `graph.run` → **6 fallos** (TRACE-01, 02, 04, 05, 06, 09); con la instrumentación otra vez en el `lifespan` (`app/main.py` anterior, arranque por el protocolo ASGI real) → **3 fallos** (TRACE-01, 04, 06). Con la corrección: **11 pasan**.
+
+### 8.2 Correcciones (autorizadas C01–C03)
+- **C01** `LangGraphEstimationEngine.run`: span padre `graph.run` abierto durante todo `await ainvoke` (atributos: motor, versión, thread ID, request ID, estado final, duración, `failure_kind`; sin contenido). La excepción se captura dentro del span y se re-lanza fuera (no se registra su mensaje; cancelación incluida). Un acierto de caché no llega al motor, así que no crea `graph.run` ni hilo.
+- **C02** `app/main.py` + `app/foundation/observability.py`: Logfire se configura y FastAPI se instrumenta **al crear la aplicación** (solo con `LANGGRAPH_ORCHESTRATION_ENABLED`), antes de que se construya el middleware; el pool y el grafo siguen abriéndose en el `lifespan`. `configure_observability` es idempotente (sin instrumentación duplicada) y mantiene `RedactExceptionsProcessor` como primer procesador. Se añadió `EXTRA_SPAN_PROCESSORS` como costura de prueba (vacía en producción).
+- **C03** `tests/test_trace_correlation_s13.py` + `tests/_trace_probe.py`: la **aplicación real** (`app.main.app`), el ciclo de vida ASGI real (pool y checkpointer reales sobre el PostgreSQL de pruebas), el endpoint real `POST /v1/estimate/from-transcript`, proveedores falsos y un exportador local en memoria. La jerarquía se comprueba con los `span_id`/`parent_span_id` reales.
+- Documentación: requisito «Correlación de la traza con la petición» en el spec (aclara AC12 sin ampliar su alcance), diagrama de spans en `ARCHITECTURE.md`.
+
+### 8.3 Matriz TRACE-01–TRACE-10 (offline)
+| ID | Prueba | Resultado |
+|---|---|---|
+| TRACE-01 | `test_trace01_there_is_an_http_span` | PASS |
+| TRACE-02 | `test_trace02_exactly_one_graph_run_per_effective_execution` (5 ejecuciones efectivas → 5 `graph.run` y 5 threads distintos) | PASS |
+| TRACE-03 | `test_trace03_five_explicit_node_spans_in_a_complete_run` (los spans automáticos no cuentan) | PASS |
+| TRACE-04 | `test_trace04_all_share_one_trace_id` (HTTP, `graph.run`, 5 nodos) | PASS |
+| TRACE-05 | `test_trace05_nodes_are_children_of_graph_run_by_span_id` | PASS |
+| TRACE-06 | `test_trace06_graph_run_descends_from_the_http_span` (cadena de padres reales) | PASS |
+| TRACE-07 | `test_trace07_independent_requests_do_not_mix` | PASS |
+| TRACE-08 | `test_trace08_a_cache_hit_creates_no_execution` (la segunda petición idempotente no crea `graph.*` ni hilo) | PASS |
+| TRACE-09 | `test_trace09_errors_and_cancellations_expose_nothing_sensitive` (502 y cancelación: solo `failure_kind`, sin eventos de excepción, sin secretos) | PASS |
+| TRACE-10 | `test_trace10_disabled_export_sends_nothing_even_with_a_token` (`send_to_logfire=False` con token presente) | PASS |
+
+Evidencia offline saneada de una petición (identificadores reales de la prueba, truncados):
+```
+HTTP   POST /v1/estimate/from-transcript trace 01a24bd9… span 18e235e4… parent None
+RUN    graph.run trace 01a24bd9… span 54c2fc6a… parent 18e235e4… {'engine': 'langgraph', 'engine_version': 's13-v1', 'graph_status': 'validated'}
+NODE   extract_requirements       trace 01a24bd9… span 28f24200… parent 54c2fc6a… ok
+NODE   classify_components        trace 01a24bd9… span d18bf984… parent 54c2fc6a… ok
+NODE   search_budgets             trace 01a24bd9… span f330e5d7… parent 54c2fc6a… ok
+NODE   generate_estimate          trace 01a24bd9… span ede13c62… parent 54c2fc6a… ok
+NODE   validate_and_consolidate   trace 01a24bd9… span 9455ca57… parent 54c2fc6a… ok
+```
+Es evidencia **offline** (exportador en memoria); **no** sustituye a la traza real en Logfire (AC12 sigue PENDING).
+
+### 8.4 Regresión
+`api-test` completo: **3034 passed, 8 skipped** (los 8 históricos); `api-lint` limpio; `openspec validate --all --strict` y `git diff --check` limpios. Limitación: la prueba TRACE usa un exportador en memoria; la correlación en el servicio real depende de la configuración de Logfire y se verifica en la campaña.

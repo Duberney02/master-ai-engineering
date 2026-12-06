@@ -7,8 +7,11 @@ effective execution: a brand-new `thread_id` (never the session id, the idempote
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass
+
+import logfire
 
 from app.domain.agent_estimate import AssembledEstimate, QualityReport
 from app.domain.graph.context import CONTEXT_KEY, QualityParams, RunContext
@@ -60,7 +63,33 @@ class LangGraphEstimationEngine:
             quality=quality,
         )
         config = {"configurable": {"thread_id": thread_id, CONTEXT_KEY: run}}
-        state = await self._graph.ainvoke({"transcript": transcript, "budget_matches": [], "errors": []}, config=config)
+        started = time.monotonic()
+        failure: BaseException | None = None
+        state: dict = {}
+        # One parent span per EFFECTIVE execution (a cache hit never reaches this method). It stays open for the
+        # whole `await ainvoke`, so the five node spans (created in tasks that copy this context) are its children
+        # and the HTTP span is its ancestor. Attributes are ids and counts only. As in the nodes, the exception is
+        # caught inside the span and re-raised OUTSIDE it, so the span never records its message or traceback
+        # (cancellation included).
+        with logfire.span(
+            "graph.run",
+            engine=ENGINE_NAME,
+            engine_version=ENGINE_VERSION,
+            thread_id=thread_id,
+            request_id=request_id or "",
+        ) as span:
+            try:
+                state = await self._graph.ainvoke(
+                    {"transcript": transcript, "budget_matches": [], "errors": []}, config=config
+                )
+            except BaseException as exc:  # noqa: BLE001  (re-raised below, outside the span)
+                failure = exc
+                span.set_attribute("failure_kind", exc.kind if isinstance(exc, GraphFailure) else type(exc).__name__)
+            else:
+                span.set_attribute("graph_status", state.get("status", ""))
+            span.set_attribute("duration_ms", int((time.monotonic() - started) * 1000))
+        if failure is not None:
+            raise failure
         if run.assembled is None or run.report is None or "status" not in state:
             raise GraphFailure("incomplete_execution")
         return GraphExecution(

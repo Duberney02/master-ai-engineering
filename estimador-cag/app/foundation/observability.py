@@ -48,8 +48,22 @@ class RedactExceptionsProcessor(SpanProcessor):
             span._status = Status(span.status.status_code)  # type: ignore[attr-defined]
 
 
+# Test seam: processors appended here (e.g. a local in-memory exporter) are registered AFTER the redactor when the
+# application configures observability at import time. Empty in production.
+EXTRA_SPAN_PROCESSORS: list = []
+_configured_export: bool | None = None
+
+
 def configure_observability(settings: Settings, app: Any | None = None, *, span_processors: Sequence = ()) -> bool:
-    """Configura Logfire. Devuelve si la exportación real está habilitada."""
+    """Configura Logfire una sola vez y, si se da `app`, instrumenta FastAPI. Devuelve si hay exportación real.
+
+    Debe llamarse al CREAR la aplicación (antes de que se construya su pila de middleware): instrumentar FastAPI dentro
+    del `lifespan` no crea el span HTTP y deja los spans internos como raíces. Es idempotente: una segunda llamada no
+    duplica la configuración ni las instrumentaciones. El ciclo de vida de los recursos asíncronos (pool, grafo) sigue
+    en el `lifespan`; aquí solo hay configuración síncrona y sin conexiones."""
+    global _configured_export
+    if _configured_export is not None:
+        return _configured_export
     token = settings.logfire_token.get_secret_value() if settings.logfire_token else None
     export = bool(settings.logfire_export_enabled and token)
     logfire.configure(
@@ -58,7 +72,7 @@ def configure_observability(settings: Settings, app: Any | None = None, *, span_
         token=token if export else None,
         console=False,
         inspect_arguments=False,
-        additional_span_processors=[RedactExceptionsProcessor(), *span_processors],
+        additional_span_processors=[RedactExceptionsProcessor(), *span_processors, *EXTRA_SPAN_PROCESSORS],
     )
     if app is not None:
         logfire.instrument_fastapi(app, capture_headers=False)
@@ -66,4 +80,5 @@ def configure_observability(settings: Settings, app: Any | None = None, *, span_
     logfire.instrument_asyncpg()
     logfire.instrument_psycopg()
     logger.info("observability_configured", export_enabled=export)
+    _configured_export = export
     return export

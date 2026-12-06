@@ -19,7 +19,10 @@ URL = os.getenv("TEST_DATABASE_URL")
 needs_db = pytest.mark.skipif(
     not URL or not URL.split("?")[0].endswith("test"), reason="TEST_DATABASE_URL de pruebas no definida"
 )
-pytestmark = pytest.mark.filterwarnings("ignore:No logs or spans will be created")
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:No logs or spans will be created"),
+    pytest.mark.filterwarnings("ignore:Failed to introspect calling code"),  # Logfire not configured in these tests
+]
 TABLES = {"checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations"}
 
 

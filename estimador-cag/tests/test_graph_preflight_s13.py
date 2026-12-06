@@ -18,7 +18,10 @@ from tests._agent_scope import Searcher
 from tests._fakes import openai_response, openai_settings, patch_settings
 from tests._graph import ALL_REFS, TRANSCRIPT, GraphHarness, SelectionGenerator
 
-pytestmark = pytest.mark.filterwarnings("ignore:No logs or spans will be created")
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:No logs or spans will be created"),
+    pytest.mark.filterwarnings("ignore:Failed to introspect calling code"),  # Logfire not configured in these tests
+]
 MESSAGES = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
 PRICE = ModelPrice(input=0.25, output=2.0)
 

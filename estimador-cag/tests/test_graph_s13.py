@@ -29,7 +29,10 @@ from tests._agent_scope import ANALYTICS, BACKEND, FULL, MOBILE, SAP, Searcher
 from tests._graph import ALL_REFS, TRANSCRIPT, GraphHarness, SelectionGenerator
 
 PRICE = ModelPrice(input=0.25, output=2.0)
-pytestmark = pytest.mark.filterwarnings("ignore:No logs or spans will be created")
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:No logs or spans will be created"),
+    pytest.mark.filterwarnings("ignore:Failed to introspect calling code"),  # Logfire not configured in these tests
+]
 
 
 async def _run(h: GraphHarness, transcript=TRANSCRIPT, project=False):

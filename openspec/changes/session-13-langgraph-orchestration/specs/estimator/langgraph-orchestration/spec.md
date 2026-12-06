@@ -113,3 +113,10 @@ Antes de que cualquier exportador vea un span, SHALL eliminarse el mensaje, la t
 #### Scenario: Error con parámetro sensible
 - **WHEN** una sentencia SQL instrumentada falla citando un parámetro
 - **THEN** ningún atributo, evento ni descripción de estado exportados lo contiene.
+
+### Requirement: Correlación de la traza con la petición
+Cada ejecución efectiva del grafo SHALL producir un único span `graph.run` abierto durante todo `await ainvoke`, del que cuelgan (por `parent span id`) exactamente los cinco spans explícitos de nodo, y SHALL descender del span HTTP de la petición, de modo que HTTP, `graph.run` y los cinco nodos compartan el mismo Trace ID. La instrumentación de FastAPI y la configuración de Logfire SHALL realizarse al crear la aplicación (antes de construir la pila de middleware) y solo con la capacidad activa; el ciclo de vida de los recursos asíncronos (pool, grafo) SHALL permanecer en el `lifespan`, y la configuración SHALL ser idempotente (sin instrumentación duplicada). Un acierto de caché SHALL NOT crear `graph.run` ni hilo. Dos solicitudes independientes SHALL NOT mezclar trazas, thread IDs ni contextos. `graph.run` SHALL cumplir la redacción de excepciones y la propagación de errores y cancelaciones existentes. Los spans automáticos (HTTP, PostgreSQL, HTTPX) SHALL NOT contarse como spans de nodo.
+
+#### Scenario: Traza de una petición completa
+- **WHEN** una petición completa atraviesa el endpoint con el motor activo
+- **THEN** existen el span HTTP, un `graph.run` descendiente suyo y cinco spans de nodo hijos de `graph.run`, todos con el mismo Trace ID, comprobado con los identificadores reales de span.

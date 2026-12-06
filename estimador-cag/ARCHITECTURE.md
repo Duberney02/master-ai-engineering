@@ -193,6 +193,21 @@ Estado de validación: contratos y flujos verificados **offline**; **real** solo
 estructurada. Sin validación real extremo a extremo ni evaluación semántica general (ver `ROADMAP.md`).
 
 
+## 5c. Orquestación LangGraph (Sesión 13)
+
+Motor **opcional y coexistente** para la estimación compleja. `LANGGRAPH_ORCHESTRATION_ENABLED=false` por defecto; no es un selector de estrategia: el Complexity Router sigue decidiendo, y con el interruptor activo, la autorización stateful presente y una estimación clasificada como `agent`, el `AdaptiveEstimationConductor` delega en el grafo en lugar de en el bucle manual de S12 (que se conserva sin frameworks). No hay fallback entre motores: un fallo del grafo es el `AdaptiveEstimationError` genérico (502) con su `kind` en el log.
+
+```
+START → extract_requirements → classify_components → search_budgets → generate_estimate → validate_and_consolidate → END
+```
+
+- Código en `app/domain/graph/` (`state.py`, `nodes.py`, `build.py`, `context.py`, `engine.py`). Las fábricas viven en `app/dependencies.py` (`open_graph_resources` / `close_graph_resources`), el pool y el checkpointer en `app/foundation/persistence/checkpoints.py` y Logfire en `app/foundation/observability.py`. El grafo se compila en el `lifespan` y se conserva en `app.state.estimation_graph`; apagado no existe ningún recurso.
+- **Una sola extracción**: la clasificación del router (y su `ComponentManifest`) llega por el `RunContext` de la ejecución; los dos primeros nodos la materializan y validan sin llamadas LLM. `search_budgets` busca componente a componente sobre `budget_component` (mismo retrieval y configuración). `generate_estimate` pide UNA salida estructurada con IDs (`ReferenceSelector`); los IDs se verifican contra el `ReferenceLedger` y las cifras las calcula solo `estimate_calculator` mediante `assemble_from_selection` (primitiva compartida con S12, sin `AgentRunResult` ficticio). `validate_and_consolidate` aplica `review_assembled` y fija `status` (`validated` | `needs_review`), **interno**: ningún contrato REST/SSE lo incluye. `validated` no es certificación semántica.
+- **Persistencia**: `AsyncPostgresSaver` sobre `AsyncConnectionPool` (1–2 conexiones, `autocommit=True`, `dict_row`, `prepare_threshold=0`) en el PostgreSQL de IA (`DATABASE_URL`, esquema `postgresql+asyncpg` adaptado a Psycopg). `thread_id` = UUID nuevo por ejecución efectiva (nunca sesión, idempotency key ni request ID); un acierto de caché no crea hilo. El espacio de nombres de caché incorpora motor y versión solo con el interruptor activo.
+- **Qué se persiste y durante cuánto**: el estado del grafo en cada checkpoint (transcripción de entrada, resumen de requisitos, componentes, coincidencias —ids, horas, distancias—, selección, estimación y `status`). Nunca credenciales, clientes, el ledger, respuestas crudas ni embeddings. No hay endpoints de checkpoints, reanudación ni reintentos; los checkpoints de una ejecución fallida o cancelada pueden quedar como diagnóstico. **Borrar un campo del estado actual no elimina sus valores de checkpoints anteriores** y no existe gestión general de retención: solo datos académicos o sintéticos autorizados.
+- **Observabilidad**: Logfire complementa a Structlog; exactamente un span `graph.node` por nodo (thread, request, nodo, duración, nº de componentes y de referencias, estado). Las instrumentaciones FastAPI, httpx, asyncpg y psycopg no capturan cuerpos, cabeceras ni parámetros SQL (verificado en `tests/test_observability_s13.py`).
+- **Autorizaciones separadas** (ninguna implica las demás): almacenamiento local de checkpoints (`LANGGRAPH_ORCHESTRATION_ENABLED`), almacenamiento remoto del proveedor (`ADAPTIVE_STATEFUL_*`), envío de telemetría (`LOGFIRE_EXPORT_ENABLED` además de `LOGFIRE_TOKEN`) y consumo económico. La exportación real a Logfire y la demostración con proveedor real no están autorizadas todavía.
+
 ## 6. ¿Dónde va mi código nuevo?
 
 | Si añades… | Va en… |

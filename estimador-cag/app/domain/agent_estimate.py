@@ -20,7 +20,7 @@ completeness stays open until real runs), nor that a cited reference is semantic
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from typing import Literal
@@ -186,6 +186,13 @@ def assemble_estimate(run: AgentRunResult, manifest: ComponentManifest) -> Assem
     if recalculated.known_subtotal_hours != run.calculation["total_hours"]:
         raise EstimateAssemblyError("calculation_mismatch", "the recalculated total differs from calculate_estimate")
 
+    return _finalize(manifest, recalculated, ledger, run.final_text, scope)
+
+
+def _finalize(
+    manifest: ComponentManifest, recalculated: CalculationResult, ledger, narrative: str, scope: ScopeReport
+) -> AssembledEstimate:
+    """Shared tail of the assembly: from a verified deterministic calculation to the `Estimate` contract."""
     components = tuple(
         AssembledComponent(
             id=planned.id,
@@ -202,7 +209,7 @@ def assemble_estimate(run: AgentRunResult, manifest: ComponentManifest) -> Assem
     chunks = {i: entry_to_chunk(ledger.get(i)) for c in components for i in c.source_ids if ledger.get(i) is not None}
     kept = tuple(chunks[i] for i in sorted(chunks))
     allowed = _allowed_figures(recalculated, components, ledger)
-    discrepancies = _narrative_discrepancies(run.final_text, allowed)
+    discrepancies = _narrative_discrepancies(narrative, allowed)
     if discrepancies:
         logger.warning("agent_narrative_figures_discarded", count=len(discrepancies))
 
@@ -216,9 +223,45 @@ def assemble_estimate(run: AgentRunResult, manifest: ComponentManifest) -> Assem
 
     estimate_status: AssemblyStatus = "complete" if len(budgeted) == len(components) else "partial"
     estimate = _build_estimate(
-        estimate_status, manifest, components, chunks, recalculated, run.final_text, discrepancies
+        estimate_status, manifest, components, chunks, recalculated, narrative, discrepancies
     )
     return AssembledEstimate(estimate, estimate_status, components, recalculated, scope, kept, discrepancies)
+
+
+def assemble_from_selection(
+    manifest: ComponentManifest,
+    ledger,
+    selection: Mapping[str, Sequence[int]],
+    *,
+    searched: Iterable[str],
+    narrative: str = "",
+) -> AssembledEstimate:
+    """Shared assembly primitive (Sessions 12 and 13): an explicit selection of ledger ids per component.
+
+    The selection is evidence, not figures: it is verified against the ledger (`verify_request`: retrieved in this run,
+    associated with the component, no duplicates or aliases, never shared between components) and the hours are
+    recalculated here with the pure calculator. No `AgentRunResult`, trace or termination state is needed or invented.
+    A planned component without selected ids is an unbudgeted line (effort unknown, not zero), and one that was never
+    searched cannot be reported as unbudgeted."""
+    rows: list[tuple[str, list[float], list[int]]] = []
+    for component in manifest.components:
+        ids = [int(i) for i in selection.get(component.name, ())]
+        amounts = [e.hours if (e := ledger.get(i)) is not None else -1.0 for i in ids]
+        rows.append((component.name, amounts, ids))
+    if ledger.verify_request(rows):
+        raise EstimateAssemblyError("unverified_references", "a selected reference does not match the ledger")
+    recalculated = calculate(
+        [
+            CalculationComponent(name, tuple(amounts), tuple(ids))
+            for name, amounts, ids in rows
+        ]
+    )
+    scope = validate_scope(manifest, recalculated.to_dict(), searched)
+    if scope.unbudgeted_without_search:
+        raise EstimateAssemblyError(
+            "unbudgeted_without_search", "a component was reported without references but was never searched"
+        )
+    return _finalize(manifest, recalculated, ledger, narrative, scope)
 
 
 def _allowed_figures(result: CalculationResult, components: Sequence[AssembledComponent], ledger) -> list[float]:
@@ -382,6 +425,7 @@ __all__ = [
     "ManifestComponent",
     "QualityReport",
     "assemble_estimate",
+    "assemble_from_selection",
     "entry_to_chunk",
     "review_assembled",
 ]

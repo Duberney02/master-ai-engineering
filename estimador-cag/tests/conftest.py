@@ -15,6 +15,19 @@ def _hermetic_provider_env(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-dummy")
 
 
+@pytest.fixture(autouse=True)
+def _fixed_lifecycle_date(monkeypatch):
+    """Fecha UTC fija del registro de ciclo de vida: ninguna prueba depende del reloj ni de retiradas futuras.
+
+    Anterior a cualquier retirada registrada (el comportamiento histórico de las pruebas). Las pruebas del ciclo de
+    vida fijan su propia fecha con `monkeypatch.setattr(lifecycle, "utc_today", ...)`."""
+    from datetime import date
+
+    from app.foundation.llm import lifecycle
+
+    monkeypatch.setattr(lifecycle, "utc_today", lambda: date(2026, 1, 1))
+
+
 def pytest_runtest_setup(item):
     get_settings.cache_clear()
 

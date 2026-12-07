@@ -75,8 +75,10 @@ async def test_the_classifier_sends_no_provider_side_structured_output_contract(
 
 
 async def test_temperature_is_sent_only_when_configured(mocker):
+    # Modelo sin la restricción documentada de GPT-5 (que rechaza `temperature`): aquí se comprueba solo QUE se envía
+    # cuando está configurada. El rechazo local para GPT-5 lo cubre tests/test_model_lifecycle.py.
     settings = Settings(
-        llm_provider="openai", openai_api_key="sk-test", _env_file=None, complexity_classifier_model=MODEL
+        llm_provider="openai", openai_api_key="sk-test", _env_file=None, complexity_classifier_model="gpt-4o-mini"
     )
     patch_settings(mocker, settings)
     sent = wire(mocker, json.dumps(single()))

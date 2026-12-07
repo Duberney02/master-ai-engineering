@@ -22,6 +22,7 @@ Uso (necesita `OPENAI_API_KEY` real: el juez de RAGAS es un LLM)::
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -190,14 +191,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not has_real_key():
         print("ERROR: hace falta una OPENAI_API_KEY real (el juez de RAGAS es un LLM).", file=sys.stderr)
         return 2
-    samples = json.loads(args.samples.read_text(encoding="utf-8"))
+    raw = args.samples.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()  # hash del archivo REALMENTE consumido: ata el resultado a sus muestras
+    samples = json.loads(raw.decode("utf-8"))
     usage: dict | None = {} if args.usage_out else None
     rows = score_samples(samples, args.metrics, usage)
-    payload = [{"id": sample.get("id"), "scores": row} for sample, row in zip(samples, rows, strict=True)]
+    payload = [
+        {"id": sample.get("id"), "scores": row, "samples_artifact_sha256": digest}
+        for sample, row in zip(samples, rows, strict=True)
+    ]
     text = json.dumps(payload, indent=2, ensure_ascii=False)
     if args.usage_out:
         args.usage_out.write_text(
-            json.dumps({"judge_model": JUDGE_MODEL, "samples": len(samples), **usage}, indent=2) + "\n",
+            json.dumps(
+                {"judge_model": JUDGE_MODEL, "samples": len(samples), "samples_artifact_sha256": digest, **usage},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
     if args.out:

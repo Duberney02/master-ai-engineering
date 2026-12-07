@@ -42,6 +42,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
 import statistics
 import sys
@@ -191,19 +192,67 @@ async def collect_samples(
     return collected
 
 
+class ObservedModels:
+    """Registra por llamada lo que el ADAPTADOR envió de verdad al SDK en el intento que respondió
+    (`Completion.sent_payload`: modelo, muestreo, límites de salida y pensamiento, sin el contenido). No se reconstruye
+    desde `Settings` ni desde fallbacks que no se ejecutaron. Los aciertos de caché (sin intento) se anotan aparte."""
+
+    def __init__(self) -> None:
+        self.calls: dict[tuple[str, str, str, str, bool], int] = {}
+
+    def wrap(self, generate):
+        async def wrapped(messages, **options):
+            completion = await generate(messages, **options)
+            cached = bool(getattr(completion, "cache_hit", False))
+            sent = dict(getattr(completion, "sent_payload", {}) or {})
+            key = (
+                sent.pop("model", "") or ("(acierto de caché)" if cached else "(no informado)"),
+                getattr(completion, "model", "") or "",
+                getattr(completion, "provider", "") or "",
+                json.dumps(sent, sort_keys=True),
+                cached,
+            )
+            self.calls[key] = self.calls.get(key, 0) + 1
+            return completion
+
+        return wrapped
+
+    def summary(self) -> list[dict]:
+        return [
+            {
+                "requested": requested,
+                "reported": reported,
+                "provider": provider,
+                "options": json.loads(sent),
+                "served_from_cache": cached,
+                "calls": count,
+            }
+            for (requested, reported, provider, sent, cached), count in sorted(self.calls.items())
+        ]
+
+
 def build_estimator():
     """El orquestador real (recuperador con reranker, caché de idempotencia en memoria) para la recolección."""
     from s08_common import require_embedder
 
     from app.config import get_settings
     from app.dependencies import get_chunk_retriever, get_reranker
+    from app.foundation.llm.service import generate_from_messages
     from app.foundation.persistence.database import SessionLocal
     from app.generation.rag.estimator import GroundedEstimator
     from app.generation.rag.idempotency import IdempotencyStore
 
     settings = get_settings()
     retriever = get_chunk_retriever(SessionLocal, require_embedder(), get_reranker())
-    return GroundedEstimator(settings, retriever, IdempotencyStore(ttl=settings.idempotency_ttl))
+    observed = ObservedModels()
+    estimator = GroundedEstimator(
+        settings,
+        retriever,
+        IdempotencyStore(ttl=settings.idempotency_ttl),
+        generate=observed.wrap(generate_from_messages),
+    )
+    estimator.observed_models = observed
+    return estimator
 
 
 def mean_scores(rows: Sequence[dict[str, float | None]], metrics: Sequence[str] = METRICS) -> dict[str, float | None]:
@@ -218,7 +267,8 @@ def mean_scores(rows: Sequence[dict[str, float | None]], metrics: Sequence[str] 
 def incomplete_scores(
     samples: Sequence[dict], rows: Sequence[dict[str, float | None]], metrics: Sequence[str] = METRICS
 ) -> list[str]:
-    """Motivos por los que la puntuación NO es aceptable: filas ausentes o métricas sin valor (NaN) por muestra.
+    """Motivos por los que la puntuación NO es aceptable: filas ausentes o de más, o métricas sin valor (NaN) o con un
+    valor que no es una puntuación (booleano, infinito o no numérico) por muestra.
 
     `mean_scores` ignora los huecos; aquí se exigen: una media sobre menos muestras que las recolectadas no es la línea
     base ni el gate que se creía medir. Una muestra sin `reference` solo debe tener las métricas sin referencia."""
@@ -228,7 +278,12 @@ def incomplete_scores(
     problems: list[str] = []
     for sample, row in zip(samples, rows, strict=True):
         required = metrics if sample.get("reference") else [m for m in metrics if m in reference_free]
-        problems += [f"{sample.get('id')}: {m} sin valor (NaN o no calculada)" for m in required if row.get(m) is None]
+        for metric in required:
+            value = row.get(metric)
+            if value is None or (isinstance(value, float) and math.isnan(value)):
+                problems.append(f"{sample.get('id')}: {metric} sin valor (NaN o no calculada)")
+            elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                problems.append(f"{sample.get('id')}: {metric} con un valor que no es una puntuación ({value!r})")
     return problems
 
 
@@ -262,6 +317,7 @@ def evaluation_manifest(
     corpus: dict | None = None,
     now: datetime | None = None,
     selected_ids: Sequence[str] | None = None,
+    observed_models: Sequence[dict] | None = None,
 ) -> dict:
     """Metadatos NO sensibles para reproducir la evaluación: código, datos, modelos y toggles de la baseline.
 
@@ -269,12 +325,23 @@ def evaluation_manifest(
     ejecuta (`EVAL_CODE_COMMIT`, `EVAL_CODE_DIRTY`) porque el contenedor solo monta `estimador-cag/`, sin `.git`."""
     from score_ragas_s11 import RAGAS_RUN_CONFIG, SDK_MAX_RETRIES, judge_options  # no importa `ragas` hasta puntuar
 
+    from app.foundation.llm.runtime_config import provider_for_model
     from app.foundation.llm.wrapper import openai_request_options
     from app.generation.rag import estimator as pipeline_module
     from app.generation.rag import query_reformulator as reformulator_module
     from app.generation.rag.quality import hallucination as gate_module
 
-    sent = openai_request_options(settings) if settings.llm_provider == "openai" else {}
+    # Solo el destino PRIMARIO configurado: un fallback no se ejecuta salvo que falle el primario, y entonces consta en
+    # `models.observed` con el payload que de verdad envió el adaptador.
+    primary_provider = provider_for_model(settings.effective_model(), settings.llm_provider)
+    sent = openai_request_options(settings) if primary_provider == "openai" else {}
+    llm_source = "configuration"  # solo el primario de BASE: no ve overrides de Redis ni fallbacks
+    attempts = [e for e in (observed_models or []) if not e.get("served_from_cache")]
+    if attempts:
+        # Con intentos observados, el resumen es lo que el adaptador envió de verdad (override y fallback incluidos).
+        openai_attempt = next((e["options"] for e in attempts if e["provider"] == "openai"), {})
+        sent = {k: v for k, v in openai_attempt.items() if k in ("temperature", "reasoning_effort")}
+        llm_source = "observed"
     judge = judge_options()
 
     from app.foundation.llm.runtime_config import RetrievalToggles
@@ -296,12 +363,16 @@ def evaluation_manifest(
         "corpus": {"source": CORPUS_PATH.name, "source_sha256": sha256_file(CORPUS_PATH), "database": corpus},
         "models": {
             "provider": settings.llm_provider,
+            "fallback": [settings.fallback_provider, settings.fallback_model] if settings.fallback_provider else None,
             "llm_model": settings.llm_model,
-            "generation_model": settings.generation_model or settings.llm_model,
-            "reformulation_model": settings.reformulation_model or settings.generation_model or settings.llm_model,
+            "generation_model": settings.generation_model or settings.effective_model(),
+            # La reformulación NO hereda `generation_model`: sin modelo propio usa el primario efectivo.
+            "reformulation_model": settings.reformulation_model or settings.effective_model(),
             "hallucination_judge_model": settings.hallucination_judge_model
             or settings.generation_model
-            or settings.llm_model,
+            or settings.effective_model(),
+            # Modelos solicitados y DEVUELTOS por el proveedor en esta ejecución (vacío si no se recogieron).
+            "observed": list(observed_models or []),
             "ragas_judge_model": judge_model,
             "ragas_embedding_model": os.getenv("RAGAS_EMBEDDING_MODEL", "text-embedding-3-small"),
             "embedding_model": settings.embedding_model,
@@ -325,6 +396,8 @@ def evaluation_manifest(
             "synthesis": "no evaluada: actúa solo en POST /v1/estimate/tasks/hours",
         },
         "llm": {
+            # `source`: `observed` (deriva de `models.observed`) o `configuration` (primario de base, sin observación).
+            "source": llm_source,
             # Valor enviado a la API ("omitida" = no se envía: rige el valor de fábrica del proveedor).
             "temperature": sent.get("temperature", "omitida"),
             "temperature_sent": "temperature" in sent,
@@ -503,7 +576,12 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer=None, sess
     else:
         judge_model = "fake"
     manifest = evaluation_manifest(
-        estimator.settings, samples=len(collected.samples), judge_model=judge_model, corpus=corpus, selected_ids=ids
+        estimator.settings,
+        samples=len(collected.samples),
+        judge_model=judge_model,
+        corpus=corpus,
+        selected_ids=ids,
+        observed_models=getattr(getattr(estimator, "observed_models", None), "summary", lambda: None)(),
     )
 
     args.samples_out.write_text(

@@ -1,0 +1,603 @@
+{
+  "change": "llm-model-lifecycle-management",
+  "prepared_on": "2026-12-07",
+  "status": "F10.7 ejecutada: evidencia real de A (F10.7-A-2026-12-07), B (F10.7-B-2026-12-07) y A3/reversión (2026-12-07) para gpt-6-luna; compatibilidad real del primario acreditada salvo la cancelación SSE real, reversión a gpt-4o-mini FALLIDA (C7 FAIL); ningún candidato tiene activación autorizada. La evidencia simulada se marca `simulated` y nunca acredita acceso",
+  "vocabulary": {
+    "status": [
+      "pending",
+      "pass",
+      "fail"
+    ],
+    "origin": {
+      "offline": "fakes y contrato de la aplicación",
+      "historical": "evidencia archivada de sesiones previas, sin reejecución",
+      "real": "comprobación con proveedor real bajo autorización explícita",
+      "simulated": "respuesta de un fake o de una operación inyectada: nunca acredita acceso real"
+    }
+  },
+  "tasks": [
+    {
+      "id": "primary-openai",
+      "description": "Primario OpenAI y tareas que lo heredan (crítico, metadatos, resumen, reformulación, generación y auxiliares sin modelo propio)",
+      "current_ids": [
+        "gpt-4o-mini"
+      ],
+      "knobs": [
+        "primary_model",
+        "critic_model",
+        "metadata_model",
+        "summary_model"
+      ],
+      "uses": [
+        "chat-completions",
+        "sse",
+        "json-local"
+      ],
+      "candidate": "gpt-6-luna",
+      "results": {
+        "access": {
+          "status": "pass",
+          "origin": "real",
+          "checked_on": "2026-12-07",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "reported_id": "gpt-6-luna",
+          "authorization_reference": "F10.7-A-2026-12-07",
+          "custom_base_url": false,
+          "evidence": ".verification/evidence/verify-f10/f107a-20261207T094326Z/a1-access.json"
+        },
+        "compatibility": {
+          "offline_contract": {
+            "status": "pass",
+            "origin": "offline",
+            "tests": [
+              "tests/test_model_lifecycle.py::test_legacy_override_of_a_retired_model_fails_before_cache_and_provider",
+              "tests/test_model_lifecycle.py::test_streaming_rejects_a_retired_target_before_any_chunk",
+              "tests/test_model_lifecycle.py::test_admissible_fallback_is_validated_before_invoking_it"
+            ]
+          },
+          "real": {
+            "status": "pending",
+            "origin": "real",
+            "checked_on": "2026-12-07",
+            "authorization_reference": "autorización del propietario 2026-12-07: A3 y reversión, 0,10 USD nominales",
+            "accredited": [
+              "A2: 2 Chat Completions en proceso (estimación y metadatos), modelo reportado gpt-6-luna, finish_reason=stop, sin fallback ni caché",
+              "A5: 22 Chat Completions con payload enviado sin temperatura, reasoning_effort=none y topes 1000/8000/2000, modelo devuelto gpt-6-luna",
+              "A3 (React/Nginx → Go → Python, pila desechable verify-f10a3): C1 REST estructurado 200; C2 caché exacta (cache_source=exact, sin llamada de generación); C3 SSE estructurado result→metadata→done; C4 SSE de transcripción (1469 token, metadata, done); C5 cancelación REST (POST /api/v1/estimate) propagada hasta la llamada al proveedor (outcome=cancelled a 2720 ms) sin fila ni clave de caché nuevas; C6 conversación de dos turnos con historial",
+              "A3: payload observado en el SDK en todas las llamadas de generación: solo messages, model y reasoning_effort=none (stream y stream_options en C4); sin temperature ni store; modelo devuelto gpt-6-luna; sin fallback (cierra la laguna del log de A2)"
+            ],
+            "pending": [
+              "cancelación real de un SSE (estructurado o de transcripción) desde el cliente hasta Python: C5 solo acredita la cancelación REST"
+            ],
+            "limitations": [
+              "la observación del payload se hizo con una sonda sitecustomize de la pila desechable (nombres de parámetros y escalares de control, nunca contenido), no con el log del servicio",
+              "el log de acceso de Go registra status=200 en la solicitud abortada de C5; la cancelación se acredita en Python (sonda) y en la ausencia de persistencia"
+            ],
+            "required_config": "LLM_SEND_TEMPERATURE=false y LLM_REASONING_EFFORT=none (el registro rechaza la temperatura antes de caché o proveedor)",
+            "evidence": ".verification/evidence/verify-f10/f10a3-20261207T115607Z/cases"
+          }
+        },
+        "quality": {
+          "historical": {
+            "status": "pending",
+            "origin": null,
+            "reference": null,
+            "note": "la línea base S11 archivada (evals/ragas_baseline_s11.json) registra gpt-6-luna como generador y juez: NO es evidencia histórica de gpt-4o-mini; no existe evidencia archivada de este ID en el repositorio"
+          },
+          "candidate": {
+            "status": "fail",
+            "origin": "real",
+            "verdict_sha256": "ccf9676d1731bea6931dfd2c58b5b698438d57f2ae0ba527d33f31546621815f",
+            "samples_sha256": "c65fbeabb8e23dd4772ce920ece5e912a65cb9cfc3444b19831d2347d629ea0e",
+            "deterministic": "D1–D3 PASS: error medio 0,0667, 5/6 dentro de ±10 %, recall 0,979, precisión 0,535",
+            "ragas": "FAIL original: faithfulness 0,4442 (−0,0601) y answer_relevancy 0,3122 (−0,0630) frente a S11; context_precision 0,6171 y context_recall 0,5714 dentro",
+            "limitation": "G4 sobreestima 700 h frente a 500 h (+40 %) por imputar el pipeline completo de otro presupuesto a una partida adicional",
+            "academic_review": {
+              "decision": "accepted",
+              "reviewer": "Propietario del proyecto",
+              "date": "2026-12-07",
+              "mechanism": "evals/semantic_reviews_s11.json",
+              "scope": "solo el ejercicio académico F10; no acredita la activación operativa"
+            }
+          }
+        }
+      },
+      "budgeted_route": false,
+      "price": {
+        "verified": true,
+        "note": "gpt-6-luna 0,10/0,50 USD por MTok (entrada/salida), caché 0,01; tabla oficial consultada el 2026-12-07; un solo snapshot listado (gpt-6-luna)"
+      },
+      "rollback": {
+        "accredited": false,
+        "candidate": "gpt-4o-mini (temporal, decisión del propietario 2026-12-07) con LLM_SEND_TEMPERATURE=true y sin reasoning_effort: configuración histórica exacta",
+        "valid_until": "2027-01-14 (retirada anunciada de gpt-4o-mini); después no hay retorno OpenAI acreditado",
+        "rehearsal": {
+          "status": "fail",
+          "origin": "real",
+          "checked_on": "2026-12-07",
+          "authorization_reference": "autorización del propietario 2026-12-07: A3 y reversión, 0,10 USD nominales",
+          "procedure": "recreación SOLO de estimador-cag con el perfil completo de gpt-4o-mini, conservando los mismos contenedores y datos de PostgreSQL y Redis",
+          "effective_model": "pass: GET /api/v1/ai/primary-model → gpt-4o-mini; Settings efectivos gpt-4o-mini, temperatura enviada, sin esfuerzo, sin fallback",
+          "payload": "pass: messages, model y temperature=0.3; sin reasoning_effort; modelo devuelto gpt-4o-mini-2024-07-18",
+          "cache_separation": "pass: la misma solicitud que C1 no reutilizó la entrada exacta ni semántica de gpt-6-luna (llamada nueva al proveedor)",
+          "functional": "FAIL original: C7 (retorno REST) 502 saneado tras agotar 3 intentos de validación (estimation_validation_exhausted)",
+          "cause": "no observable: la allowlist de logs (SAFE_FIELDS) excluye el campo error y la sonda no registra contenido; la regla de negocio que falla (suma de fases frente a total_cost_eur, esquema o JSON) queda sin determinar",
+          "evidence": ".verification/evidence/verify-f10/f10a3-20261207T115607Z/cases",
+          "deviations": [
+            "C7b se ejecutó en el mismo comando que C7 aunque C7 ya había fallado: era la comprobación de que la caché queda ligada a gpt-4o-mini y presupone un C7 válido. Repitió el fallo (3 llamadas, 502) y su consumo, 0,001127 USD, está contabilizado en A3. No acredita nada"
+          ],
+          "not_executed": [
+            "C8 (retorno SSE): parada ante bloqueo material"
+          ],
+          "conditions": [
+            "C7b y C8 solo se ejecutan tras un C7 válido (200 con resultado estructurado validado y gpt-4o-mini devuelto); un C7 en FAIL detiene la reversión"
+          ]
+        },
+        "note": "sin punto de reversión acreditado: el retorno a gpt-4o-mini es seleccionable y compatible en payload y caché, pero no produce estimaciones estructuradas válidas en el caso ensayado"
+      },
+      "owner_approval": false,
+      "operational_state": "deprecated: seleccionable y con aviso hasta la retirada",
+      "retirements": {
+        "gpt-4o-mini": "2027-01-14"
+      }
+    },
+    {
+      "id": "catalog-gpt-4o",
+      "description": "Opciones del catálogo y overrides que pueden fijar gpt-4o",
+      "current_ids": [
+        "gpt-4o",
+        "gpt-4o-2024-05-13",
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-11-20"
+      ],
+      "knobs": [
+        "available_models"
+      ],
+      "uses": [
+        "chat-completions",
+        "sse"
+      ],
+      "candidate": null,
+      "results": {
+        "access": {
+          "status": "pending",
+          "origin": null,
+          "checked_on": null,
+          "provider": "openai",
+          "model": null,
+          "reported_id": null,
+          "authorization_reference": null,
+          "custom_base_url": null
+        },
+        "compatibility": {
+          "offline_contract": {
+            "status": "pass",
+            "origin": "offline",
+            "tests": [
+              "tests/test_model_lifecycle.py::test_catalog_hides_retired_ids_but_the_snapshot_keeps_the_stored_value"
+            ]
+          },
+          "real": {
+            "status": "pending",
+            "origin": null
+          }
+        },
+        "quality": {
+          "historical": {
+            "status": "pending",
+            "origin": null,
+            "reference": null
+          },
+          "candidate": {
+            "status": "pending",
+            "origin": null
+          }
+        }
+      },
+      "budgeted_route": false,
+      "price": {
+        "verified": false,
+        "note": "sin candidato: tarifa del ID solicitado y de los snapshots esperados pendiente"
+      },
+      "rollback": {
+        "accredited": false,
+        "note": "pendiente: requiere un modelo compatible y accesible acreditado o la retirada controlada del uso opcional"
+      },
+      "owner_approval": false,
+      "note": "confirmar el uso efectivo por tarea antes de elegir sustituto; gpt-4o-2024-05-13 ya está retirado (2026-10-23)",
+      "retirements": {
+        "gpt-4o": "2027-01-14",
+        "gpt-4o-2024-05-13": "2026-10-23",
+        "gpt-4o-2024-08-06": "2027-01-14",
+        "gpt-4o-2024-11-20": "2027-01-14"
+      }
+    },
+    {
+      "id": "chunker-propositional",
+      "description": "Chunker proposicional (Structured Outputs nativo)",
+      "current_ids": [
+        "gpt-4o-mini"
+      ],
+      "knobs": [
+        "propositional_chunker_model"
+      ],
+      "uses": [
+        "structured_output"
+      ],
+      "candidate": "gpt-6-luna",
+      "results": {
+        "access": {
+          "status": "pass",
+          "origin": "real",
+          "checked_on": "2026-12-07",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "reported_id": "gpt-6-luna",
+          "authorization_reference": "F10.7-A-2026-12-07",
+          "custom_base_url": false,
+          "evidence": ".verification/evidence/verify-f10/f107a-20261207T094326Z/a1-access.json"
+        },
+        "compatibility": {
+          "offline_contract": {
+            "status": "pass",
+            "origin": "offline",
+            "tests": [
+              "tests/test_model_lifecycle.py::test_propositional_payload_uses_native_structured_outputs_with_the_configured_model",
+              "tests/test_model_lifecycle.py::test_modality_incompatibility_blocks_only_structured_outputs_of_the_chunker"
+            ]
+          },
+          "real": {
+            "status": "pending",
+            "origin": "real",
+            "accredited": [
+              "A4: 8 operaciones de Structured Outputs, 127 proposiciones, sin fallback al texto original"
+            ],
+            "pending": [
+              "el arnés no registra el modelo devuelto por llamada",
+              "el adaptador no envía reasoning_effort: rige el default del modelo (medium documentado, no medido)"
+            ]
+          }
+        },
+        "quality": {
+          "historical": {
+            "status": "pending",
+            "origin": null,
+            "reference": null
+          },
+          "candidate": {
+            "status": "pending",
+            "origin": "real",
+            "note": "PENDING_REVIEW: el arnés no expone los textos completos de las proposiciones; diferido por el propietario",
+            "evidence": ".verification/evidence/verify-f10/f107a-20261207T094326Z/a4-report.md"
+          }
+        }
+      },
+      "budgeted_route": false,
+      "price": {
+        "verified": false,
+        "note": "sin candidato: tarifa del ID solicitado y de los snapshots esperados pendiente"
+      },
+      "rollback": {
+        "accredited": false,
+        "note": "pendiente: requiere un modelo compatible y accesible acreditado o la retirada controlada del uso opcional"
+      },
+      "owner_approval": false,
+      "evaluate_independently_from": "primary-openai",
+      "retirements": {
+        "gpt-4o-mini": "2027-01-14"
+      }
+    },
+    {
+      "id": "chunker-contextual",
+      "description": "Chunker contextual (Anthropic Messages con cache_control efímero)",
+      "current_ids": [
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-5-20250929"
+      ],
+      "knobs": [
+        "contextual_chunker_model"
+      ],
+      "uses": [
+        "messages",
+        "cache_control"
+      ],
+      "candidate": "claude-sonnet-5-5",
+      "results": {
+        "access": {
+          "status": "pending",
+          "origin": null,
+          "checked_on": null,
+          "provider": "anthropic",
+          "model": null,
+          "reported_id": null,
+          "authorization_reference": null,
+          "custom_base_url": null,
+          "probe_note": "la sonda de metadatos de Anthropic no está implementada: pendiente"
+        },
+        "compatibility": {
+          "offline_contract": {
+            "status": "pass",
+            "origin": "offline",
+            "tests": [
+              "tests/test_model_lifecycle.py::test_contextual_payload_carries_the_configured_model_and_ephemeral_cache_control",
+              "tests/test_model_lifecycle.py::test_paid_chunker_with_retired_model_is_unavailable_before_any_processing"
+            ]
+          },
+          "real": {
+            "status": "pending",
+            "origin": null
+          }
+        },
+        "quality": {
+          "historical": {
+            "status": "pending",
+            "origin": null,
+            "reference": null
+          },
+          "candidate": {
+            "status": "pending",
+            "origin": null
+          }
+        }
+      },
+      "budgeted_route": false,
+      "price": {
+        "verified": false,
+        "note": "sin candidato: tarifa del ID solicitado y de los snapshots esperados pendiente"
+      },
+      "rollback": {
+        "accredited": false,
+        "note": "pendiente: requiere un modelo compatible y accesible acreditado o la retirada controlada del uso opcional"
+      },
+      "owner_approval": false,
+      "operational_state": "retirado: el default no está disponible y la comparación de pago informa 503 antes de procesar",
+      "retirements": {
+        "claude-sonnet-4-5": "2026-11-30",
+        "claude-sonnet-4-5-20250929": "2026-11-30"
+      },
+      "deferred": "candidato aprobado y diferido; sin sondas ni inferencia. Incompatibilidades documentales pendientes: thinking adaptativo por defecto con max_tokens=200, lectura de content[0].text, payload (between_tools solo en este modelo), tarifa ausente en la tabla del chunking y mínimo de caché de 512 tokens"
+    },
+    {
+      "id": "judge-ragas",
+      "description": "Juez RAGAS (opciones efectivamente enviadas por el juez)",
+      "current_ids": [
+        "gpt-4o-mini"
+      ],
+      "knobs": [
+        "RAGAS_JUDGE_MODEL (entorno del arnés)"
+      ],
+      "uses": [
+        "chat-completions"
+      ],
+      "candidate": "gpt-6-luna",
+      "results": {
+        "access": {
+          "status": "pass",
+          "origin": "real",
+          "checked_on": "2026-12-07",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "reported_id": "gpt-6-luna",
+          "authorization_reference": "F10.7-A-2026-12-07",
+          "custom_base_url": false,
+          "evidence": ".verification/evidence/verify-f10/f107a-20261207T094326Z/a1-access.json"
+        },
+        "compatibility": {
+          "offline_contract": {
+            "status": "pass",
+            "origin": "offline",
+            "tests": [
+              "tests/test_judge_compat_s11.py::test_the_final_judge_payload_carries_the_configured_reasoning_effort"
+            ]
+          },
+          "real": {
+            "status": "pass",
+            "origin": "real",
+            "accredited": [
+              "A5 y B: puntuaciones RAGAS completas (6 muestras × 4 métricas finitas) con el juez configurado sin temperatura y con reasoning_effort=none"
+            ],
+            "limitations": [
+              "el scorer no registra el modelo devuelto ni el payload por solicitud: la identidad y las opciones se sustentan en la configuración y en tests/test_judge_compat_s11.py"
+            ]
+          }
+        },
+        "quality": {
+          "historical": {
+            "status": "pending",
+            "origin": null,
+            "reference": null,
+            "note": "la línea base S11 archivada (evals/ragas_baseline_s11.json) registra gpt-6-luna como generador y juez: NO es evidencia histórica de gpt-4o-mini; no existe evidencia archivada de este ID en el repositorio"
+          },
+          "candidate": {
+            "status": "fail",
+            "origin": "real",
+            "check": "comparabilidad con gpt-4o-mini sobre las mismas muestras (criterio aprobado antes de puntuar: |Δ media| ≤ 0,05 por métrica)",
+            "artifact_sha256": "7ac74146320ed72cad24c54482a5eaa6e3156f98f8ef90056f699ab1e9257d75",
+            "source_samples_sha256": "c65fbeabb8e23dd4772ce920ece5e912a65cb9cfc3444b19831d2347d629ea0e",
+            "validator": "validate_judge_comparison sin problemas (identidad e integridad)",
+            "deltas_luna_minus_4omini": {
+              "faithfulness": -0.0265,
+              "answer_relevancy": 0.097,
+              "context_precision": -0.1545,
+              "context_recall": 0.0913
+            },
+            "result": "criterio NO satisfecho (3 de 4 métricas superan 0,05); las puntuaciones de ambos jueces no son intercambiables",
+            "evidence": ".verification/evidence/verify-f10/f107b-20261207T102124Z/b-comparison.json"
+          }
+        }
+      },
+      "budgeted_route": false,
+      "price": {
+        "verified": true,
+        "note": "gpt-6-luna 0,10/0,50 y gpt-4o-mini 0,15/0,60 USD por MTok; tabla oficial consultada el 2026-12-07"
+      },
+      "rollback": {
+        "accredited": false,
+        "note": "pendiente: requiere un modelo compatible y accesible acreditado o la retirada controlada del uso opcional"
+      },
+      "owner_approval": false,
+      "evaluate_independently_from": "primary-openai",
+      "judge_change": "exige muestras fijas y revisión aprobada (criteria.json)",
+      "retirements": {
+        "gpt-4o-mini": "2027-01-14"
+      },
+      "owner_decision": "gpt-6-luna como futuro juez RAGAS por continuidad con S11; sin activación (RAGAS_JUDGE_MODEL por defecto sin cambios)"
+    },
+    {
+      "id": "academic-gpt5",
+      "description": "Configuraciones explícitas y perfiles académicos fijados de S12, Refined y S13 (gpt-5, gpt-5-mini y snapshots)",
+      "current_ids": [
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5-2025-08-07",
+        "gpt-5-mini-2025-08-07"
+      ],
+      "knobs": [
+        "agent_model",
+        "complexity_classifier_model",
+        "overrides explícitos"
+      ],
+      "uses": [
+        "chat-completions",
+        "responses",
+        "tools-strict",
+        "store-false"
+      ],
+      "candidate": null,
+      "results": {
+        "access": {
+          "status": "pending",
+          "origin": null,
+          "checked_on": null,
+          "provider": "openai",
+          "model": null,
+          "reported_id": null,
+          "authorization_reference": null,
+          "custom_base_url": null
+        },
+        "compatibility": {
+          "offline_contract": {
+            "status": "pass",
+            "origin": "offline",
+            "tests": [
+              "tests/test_model_lifecycle.py::test_responses_with_tools_and_controls_is_validated_before_the_provider"
+            ]
+          },
+          "real": {
+            "status": "pending",
+            "origin": null
+          }
+        },
+        "quality": {
+          "historical": {
+            "status": "pass",
+            "origin": "historical",
+            "reference": "openspec/changes/archive/2026-12-05-session-12-selective-agent-recovery/verification.md y 2026-12-06-session-13-langgraph-orchestration/verification.md",
+            "note": "perfiles y resultados históricos de S12/Refined/S13 conservados como antecedente de gpt-5 y gpt-5-mini; no se reejecutan"
+          },
+          "candidate": {
+            "status": "pending",
+            "origin": null
+          }
+        }
+      },
+      "budgeted_route": true,
+      "price": {
+        "verified": false,
+        "note": "tarifas históricas de gpt-5 y gpt-5-mini documentadas en app/foundation/llm/pricing.py; el sustituto sigue sin tarifa ni reglas de snapshot"
+      },
+      "rollback": {
+        "accredited": false,
+        "note": "pendiente: requiere un modelo compatible y accesible acreditado o la retirada controlada del uso opcional"
+      },
+      "owner_approval": false,
+      "historical_note": "los perfiles, tarifas y resultados de S12/Refined/S13 permanecen como antecedente; no se reejecutan",
+      "retirements": {
+        "gpt-5": "2026-12-11",
+        "gpt-5-mini": "2026-12-11",
+        "gpt-5-2025-08-07": "2026-12-11",
+        "gpt-5-mini-2025-08-07": "2026-12-11"
+      }
+    }
+  ],
+  "f10_7": {
+    "decisions": [
+      {
+        "date": "2026-12-07",
+        "by": "Propietario del proyecto",
+        "decision": "aceptación académica del FAIL semántico de A",
+        "verdict_sha256": "ccf9676d1731bea6931dfd2c58b5b698438d57f2ae0ba527d33f31546621815f",
+        "mechanism": "evals/semantic_reviews_s11.json",
+        "scope": "solo el ejercicio académico F10 y ese veredicto; no convierte el FAIL en PASS ni autoriza la activación"
+      },
+      {
+        "date": "2026-12-07",
+        "by": "Propietario del proyecto",
+        "decision": "gpt-6-luna como futuro juez RAGAS por continuidad con S11 (la línea base S11 está juzgada por Luna), sin activación"
+      },
+      {
+        "date": "2026-12-07",
+        "by": "Propietario del proyecto",
+        "decision": "A4 (chunker proposicional) y claude-sonnet-5-5 (chunker contextual) diferidos; sus usos siguen sin activar"
+      },
+      {
+        "date": "2026-12-07",
+        "by": "Propietario del proyecto",
+        "decision": "A3 y ensayo de reversión autorizados con 0,10 USD nominales y aceptación del riesgo residual; limpieza exclusiva de los recursos desechables de A3 e inventario operativo de solo lectura"
+      },
+      {
+        "date": "2026-12-07",
+        "by": "Propietario del proyecto",
+        "decision": "gpt-4o-mini como candidato temporal de retorno, vigente como mucho hasta su retirada el 2027-01-14"
+      }
+    ],
+    "economic_control": "hard limit mensual de 10,00 USD en la clave del estimador (proyecto proj_d…nemw), confirmado por el propietario; aceptación expresa del riesgo residual de exceso (CP07 no es una cota estricta)",
+    "spend_usd": {
+      "A": {
+        "calculated": 0.03046,
+        "estimated_or_unknown": 0.003235
+      },
+      "B": {
+        "calculated": 0.039562,
+        "estimated_or_unknown": 0.0002
+      },
+      "nominal": {
+        "A": 0.5,
+        "B": 0.25,
+        "A3": 0.1
+      },
+      "A3": {
+        "calculated": 0.00514,
+        "calculated_detail": {
+          "luna": 0.002783,
+          "gpt_4o_mini_c7": 0.00123,
+          "gpt_4o_mini_c7b_deviation": 0.001127
+        },
+        "estimated_reserve_cancelled_call": 0.00112,
+        "calculated_plus_estimated_reserve": 0.00626,
+        "calls_observed": 27,
+        "note": "coste calculado con el usage observado y las tarifas oficiales más una reserva estimada para la llamada cancelada de C5 (su facturación real no es observable); no es una cota superior garantizada"
+      }
+    },
+    "evidence": {
+      "A": ".verification/evidence/verify-f10/f107a-20261207T094326Z",
+      "A_harness": ".verification/evidence/verify-s11f10a/f107a",
+      "B": ".verification/evidence/verify-f10/f107b-20261207T102124Z",
+      "B_harness": ".verification/evidence/verify-s11f10b/f107b",
+      "A3": ".verification/evidence/verify-f10/f10a3-20261207T115607Z"
+    },
+    "operational_inventory": {
+      "date": "2026-12-07",
+      "mode": "solo lectura, sin arrancar ni modificar servicios",
+      "result": "la pila operativa (proyecto Compose `estimator`) no existe en este host: sin contenedores, redes ni volúmenes; no hay Redis operativo ni hash estimator:runtime_config, por lo que no existen overrides de runtime que inventariar",
+      "settings": "estimador-cag/.env (solo nombres y valores no secretos): LLM_PROVIDER=openai, LLM_MODEL=gpt-4o-mini, sin LLM_SEND_TEMPERATURE (true por defecto), sin LLM_REASONING_EFFORT, sin FALLBACK_*, sin AVAILABLE_MODELS ni ALLOWED_MODELS (la lista por defecto no incluye gpt-6-luna), VALIDATION_MAX_ATTEMPTS=3, LLM_RETRIES=2"
+    },
+    "pending_future_authorizations": [
+      "A4: Structured Outputs del chunker proposicional (calidad PENDING_REVIEW)",
+      "claude-sonnet-5-5 para el chunker contextual (diferido)",
+      "cualificación de otro candidato de retorno distinto de gpt-4o-mini (vigencia máxima 2027-01-14)",
+      "cancelación SSE real, C7 válido y, solo entonces, C7b y C8"
+    ]
+  }
+}

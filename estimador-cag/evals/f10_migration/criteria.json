@@ -1,0 +1,92 @@
+{
+  "frozen_on": "2026-12-07",
+  "frozen_before_collecting_results": true,
+  "version": 1,
+  "rule": "un solo cambio de variable por comparación; corpus, golden set, prompts, recuperación, toggles y caché fijos; se guardan modelo solicitado, efectivo y reportado, parámetros efectivos y procedencia de la evidencia",
+  "rag": {
+    "d1": {
+      "samples_required": true,
+      "pipeline_failures": 0,
+      "dangling_citations": 0
+    },
+    "d2": {
+      "max_mean_error": 0.15,
+      "within_band": 0.1,
+      "min_within_share": 0.6666666666666666,
+      "min_within_count_of_6": 4
+    },
+    "d3": {
+      "min_recall": 0.95,
+      "min_precision": 0.45
+    },
+    "ragas": {
+      "metrics": [
+        "faithfulness",
+        "answer_relevancy",
+        "context_precision",
+        "context_recall"
+      ],
+      "tolerance": 0.05,
+      "fail_requires_explicit_review": true
+    },
+    "judge_change": {
+      "requires": [
+        "muestras fijas idénticas",
+        "criterio de aceptación aprobado"
+      ]
+    },
+    "procedure": "gates determinista y semántico de generation-evaluation; una recolección nueva sigue el protocolo del gate"
+  },
+  "cag": {
+    "checks": [
+      "contrato estructurado de EstimationResult (orden de campos)",
+      "reintentos de validación",
+      "SSE: eventos y cancelación"
+    ],
+    "existing_evidence": [
+      "tests/test_pipeline.py",
+      "tests/test_estimate_api.py",
+      "tests/test_stream_disconnect.py"
+    ]
+  },
+  "conversation": {
+    "checks": [
+      "continuidad de sesión",
+      "SSE",
+      "caché y modelo por solicitud"
+    ],
+    "existing_evidence": [
+      "tests/test_sessions.py",
+      "tests/test_history_conversation.py"
+    ]
+  },
+  "chunking": {
+    "same_inputs_and_queries": true,
+    "verify_generated": [
+      "proposiciones (propositional)",
+      "contexto (contextual_retrieval)"
+    ],
+    "compare": [
+      "estadísticas",
+      "recuperación",
+      "uso reportado"
+    ],
+    "unknown_or_partial_cost": "se registra como tal",
+    "existing_evidence": [
+      "tests/test_chunking_strategies.py",
+      "tests/test_embeddings_pipeline.py"
+    ]
+  },
+  "academic_paths": {
+    "checks": [
+      "citas",
+      "abstención",
+      "privacidad",
+      "plazos",
+      "herramientas",
+      "reservas",
+      "terminación"
+    ],
+    "constraint": "con fakes; sin activar el conductor ni LangGraph"
+  }
+}

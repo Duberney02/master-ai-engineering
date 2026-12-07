@@ -1,0 +1,150 @@
+{
+  "change": "llm-model-lifecycle-management",
+  "status": "plan sin activar: candidatos elegidos (gpt-6-luna; claude-sonnet-5-5 diferido); compatibilidad real del primario acreditada en A3 salvo la cancelación SSE real; la reversión a gpt-4o-mini falló en C7 (502 por validación agotada), C7b fue una desviación contabilizada y C8 no se ejecutó; sin aprobación de activación; ver verification.md §0.12 y §0.13",
+  "method": "Aplicar mediante Settings o PUT /api/v1/config/models (actualización atómica); no se reescriben overrides automáticamente",
+  "tasks": [
+    {
+      "task": "primary-openai",
+      "candidate": "gpt-6-luna",
+      "values_to_change": {
+        "primary_model": "<pendiente: candidato sin acreditar>"
+      },
+      "gates": [
+        "acceso real fechado al ID exacto",
+        "compatibilidad real del payload efectivo",
+        "gates de calidad de criteria.json",
+        "tarifa y snapshots (rutas presupuestadas)",
+        "aprobación expresa del propietario"
+      ],
+      "rollback": {
+        "point": "restaurar el valor efectivo anterior con PUT (o null para el default)",
+        "config": "<pendiente: gpt-4o-mini (LLM_SEND_TEMPERATURE=true, sin esfuerzo) ensayado el 2026-12-07 y FALLIDO en la estimación estructurada; vigencia máxima 2027-01-14>",
+        "procedure": [
+          "recrear solo estimador-cag con el perfil completo de retorno, conservando PostgreSQL y Redis",
+          "C7 retorno REST: 200, resultado validado, modelo devuelto del retorno, sin reutilizar la caché del candidato",
+          "solo con C7 válido: C7b (repetición: acierto ligado a la identidad de retorno) y C8 (retorno SSE)",
+          "C7 en FAIL: parada; la reversión queda sin acreditar"
+        ]
+      },
+      "post_check": [
+        "siguiente solicitud usa el nuevo modelo (GET /api/v1/config/models)",
+        "contratos REST/SSE de estimación intactos",
+        "siguiente solicitud real: el payload enviado al SDK lleva el modelo aprobado (y, tras revertir, el anterior)"
+      ],
+      "activation": "pendiente de autorización expresa"
+    },
+    {
+      "task": "catalog-gpt-4o",
+      "candidate": null,
+      "values_to_change": {
+        "available_models": "<pendiente: candidato sin acreditar>"
+      },
+      "gates": [
+        "acceso real fechado al ID exacto",
+        "compatibilidad real del payload efectivo",
+        "gates de calidad de criteria.json",
+        "tarifa y snapshots (rutas presupuestadas)",
+        "aprobación expresa del propietario"
+      ],
+      "rollback": {
+        "point": "restaurar el catálogo anterior",
+        "config": "<pendiente>"
+      },
+      "post_check": [
+        "el catálogo filtrado no ofrece IDs retirados"
+      ],
+      "activation": "pendiente de autorización expresa"
+    },
+    {
+      "task": "chunker-propositional",
+      "candidate": "gpt-6-luna",
+      "values_to_change": {
+        "propositional_chunker_model": "<pendiente: candidato sin acreditar>"
+      },
+      "gates": [
+        "acceso real fechado al ID exacto",
+        "compatibilidad real del payload efectivo",
+        "gates de calidad de criteria.json",
+        "tarifa y snapshots (rutas presupuestadas)",
+        "aprobación expresa del propietario"
+      ],
+      "rollback": {
+        "point": "retirada controlada del uso opcional (no pedir la estrategia)",
+        "config": "no solicitar 'propositional'"
+      },
+      "post_check": [
+        "la comparación informa la estrategia como disponible y genera proposiciones"
+      ],
+      "activation": "pendiente de autorización expresa"
+    },
+    {
+      "task": "chunker-contextual",
+      "candidate": "claude-sonnet-5-5",
+      "values_to_change": {
+        "contextual_chunker_model": "<pendiente: candidato sin acreditar>"
+      },
+      "gates": [
+        "acceso real fechado al ID exacto",
+        "compatibilidad real del payload efectivo",
+        "gates de calidad de criteria.json",
+        "tarifa y snapshots (rutas presupuestadas)",
+        "aprobación expresa del propietario"
+      ],
+      "rollback": {
+        "point": "retirada controlada del uso opcional (no pedir la estrategia)",
+        "config": "no solicitar 'contextual_retrieval'"
+      },
+      "post_check": [
+        "la comparación informa la estrategia como disponible y genera contexto"
+      ],
+      "activation": "pendiente de autorización expresa"
+    },
+    {
+      "task": "judge-ragas",
+      "candidate": "gpt-6-luna",
+      "values_to_change": {
+        "RAGAS_JUDGE_MODEL": "<pendiente: candidato sin acreditar>"
+      },
+      "gates": [
+        "acceso real fechado al ID exacto",
+        "compatibilidad real del payload efectivo",
+        "gates de calidad de criteria.json",
+        "tarifa y snapshots (rutas presupuestadas)",
+        "aprobación expresa del propietario"
+      ],
+      "rollback": {
+        "point": "restaurar el juez anterior solo si sigue accesible y compatible; si no, retirada controlada del uso: no comparar puntuaciones hasta fijar muestras idénticas y aprobar el criterio de aceptación",
+        "config": "RAGAS_JUDGE_MODEL anterior acreditado, o no ejecutar la evaluación RAGAS con el juez nuevo",
+        "executable_offline": "validate_judge_comparison rechaza la comparación sin muestras fijas y sin revisión aprobada"
+      },
+      "post_check": [
+        "muestras fijas y revisión aprobada antes de comparar puntuaciones"
+      ],
+      "activation": "pendiente de autorización expresa"
+    },
+    {
+      "task": "academic-gpt5",
+      "candidate": null,
+      "values_to_change": {
+        "agent_model": "<pendiente: candidato sin acreditar>",
+        "complexity_classifier_model": "<pendiente: candidato sin acreditar>"
+      },
+      "gates": [
+        "acceso real fechado al ID exacto",
+        "compatibilidad real del payload efectivo",
+        "gates de calidad de criteria.json",
+        "tarifa y snapshots (rutas presupuestadas)",
+        "aprobación expresa del propietario"
+      ],
+      "rollback": {
+        "point": "retirada controlada del uso opcional (ADAPTIVE_ESTIMATION_ENABLED y LANGGRAPH_ORCHESTRATION_ENABLED apagados)",
+        "config": "conmutadores de despliegue apagados"
+      },
+      "post_check": [
+        "reserva, conciliación y parada por coste desconocido con el candidato",
+        "identidad de motor y store=False"
+      ],
+      "activation": "pendiente de autorización expresa"
+    }
+  ]
+}

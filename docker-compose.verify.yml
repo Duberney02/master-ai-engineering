@@ -13,6 +13,9 @@
 #   docker compose -f docker-compose.verify.yml run --rm --entrypoint python api-test scripts/demo_cleaning_s06.py   # demos de la sesión 6
 # api-test levanta su propio PostgreSQL con pgvector (api-db): las pruebas de integración ya no se omiten.
 # Usa siempre un nombre de proyecto propio (-p) para no compartir redes, volúmenes ni contenedores entre sesiones.
+# Aislamiento H3 (suites de modelos): invoca con entorno controlado y sin `.env` de Compose; el `.env` de Python ya queda
+# enmascarado aquí. Ver verification/README.md:
+#   env -i PATH="$PATH" HOME="$HOME" docker compose --env-file /dev/null -p verify-<nombre> -f docker-compose.verify.yml run --rm api-test
 # Ningún servicio publica puertos ni alcanza el host: las comprobaciones de servicio usan sondas internas o fakes.
 
 name: estimator-verify
@@ -24,8 +27,14 @@ x-api-dev: &api-dev
   image: estimador-cag:test
   volumes:
     - ./estimador-cag:/app
+    # H3: Settings lee `/app/.env` (con claves y destinos reales): se enmascara. Ver verification/README.md (aislamiento H3).
+    - /dev/null:/app/.env:ro
+    # tiktoken descarga `cl100k_base` al primer uso: sin red (red `offline`) se sirve la copia verificada de
+    # `verification/prepare.sh` (SHA-256 comprobado; ver verification/README.md). Debe existir antes de levantar.
+    - ./.verification/cache/cl100k_base.tiktoken:/opt/tiktoken-cache/9b5ad71b2ce5302211f9c61530b329a4922fc6a4:ro
   working_dir: /app
   environment:
+    TIKTOKEN_CACHE_DIR: /opt/tiktoken-cache
     # Claves ficticias: ninguna prueba llama a un proveedor real.
     LLM_PROVIDER: openai
     OPENAI_API_KEY: sk-test-dummy
@@ -34,6 +43,7 @@ services:
   # PostgreSQL + pgvector efímero para las pruebas de integración (migraciones, ingesta y búsqueda).
   api-db:
     image: pgvector/pgvector:pg17
+    networks: [offline]
     environment:
       POSTGRES_USER: estimator
       POSTGRES_PASSWORD: estimator-dev
@@ -46,9 +56,11 @@ services:
 
   api-test:
     <<: *api-dev
+    networks: [offline]
     environment:
       LLM_PROVIDER: openai
       OPENAI_API_KEY: sk-test-dummy
+      TIKTOKEN_CACHE_DIR: /opt/tiktoken-cache
       TEST_DATABASE_URL: postgresql+asyncpg://estimator:estimator-dev@api-db:5432/estimator_test
     depends_on:
       api-db:
@@ -58,17 +70,30 @@ services:
 
   api-lint:
     <<: *api-dev
+    networks: [offline]
     entrypoint: ["ruff"]
     command: ["check", "."]
 
   api-eval:
     <<: *api-dev
+    networks: [offline]
+    entrypoint: ["python", "-m", "evals.runner"]
+
+  # Evaluación CON proveedor real: recorrido existente (README de estimador-cag) preservado para uso autorizado. A diferencia
+  # de `api-eval` (red interna, offline), este servicio sale a internet. Al pertenecer al perfil `authorized` no arranca con
+  # `up` ni con `run` de otros servicios; invocarlo por su nombre sí activa ese perfil, y `--profile authorized` solo
+  # documenta la intención. Exige la autorización expresa del propietario y la clave al invocar (`-e OPENAI_API_KEY`, sin env -i):
+  #   docker compose -f docker-compose.verify.yml --profile authorized run --rm -e OPENAI_API_KEY api-eval-authorized --mode actor --limit 4
+  api-eval-authorized:
+    <<: *api-dev
+    profiles: ["authorized"]
     entrypoint: ["python", "-m", "evals.runner"]
 
   # Stress test del CAG. Sin --http usa la aplicación en proceso (TestClient). El modo --http exige una API de un
   # proyecto temporal propio: este servicio no recibe host-gateway ni se une a las redes internas del despliegue.
   api-stress:
     <<: *api-dev
+    networks: [offline]
     entrypoint: ["python", "-m", "evals.stress.run"]
 
   api-uv:
@@ -166,6 +191,12 @@ services:
     volumes:
       - .:/repo
     working_dir: /repo
+
+networks:
+  # H3: red INTERNA (sin NAT de salida) de la suite Python offline y su PostgreSQL efímero. `api-uv` (resolución de
+  # dependencias) y los servicios Go quedan en la red por defecto porque necesitan descargar módulos.
+  offline:
+    internal: true
 
 volumes:
   web_go_cache:

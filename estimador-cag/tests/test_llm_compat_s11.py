@@ -14,7 +14,6 @@ from openai import AsyncOpenAI as RealAsyncOpenAI
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.foundation.llm.cache import make_key
 from app.foundation.llm.service import StreamMetrics, generate_estimation, generate_estimation_stream
 from app.foundation.llm.wrapper import LLMWrapper, openai_request_options
 from tests._fakes import (
@@ -31,7 +30,9 @@ COMPLETION = {
     "object": "chat.completion",
     "created": 1,
     "model": "gpt-4o-mini",
-    "choices": [{"index": 0, "message": {"role": "assistant", "content": "## Estimación: ok"}, "finish_reason": "stop"}],
+    "choices": [
+        {"index": 0, "message": {"role": "assistant", "content": "## Estimación: ok"}, "finish_reason": "stop"}
+    ],
     "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
 }
 
@@ -176,7 +177,9 @@ async def test_the_output_token_limit_is_not_changed_by_the_compatibility_option
     default = await normal(mocker)
     compat = await normal(mocker, llm_send_temperature=False, llm_reasoning_effort="none")
 
-    assert {k: v for k, v in default.items() if k.startswith("max")} == {k: v for k, v in compat.items() if k.startswith("max")}
+    assert {k: v for k, v in default.items() if k.startswith("max")} == {
+        k: v for k, v in compat.items() if k.startswith("max")
+    }
 
 
 # --- Anthropic ------------------------------------------------------------------------------------------------------
@@ -200,8 +203,14 @@ async def test_anthropic_requests_ignore_the_openai_only_options(mocker):
 @pytest.mark.asyncio
 async def test_a_provider_rejection_stays_sanitized(mocker):
     secret = "sk-proj-SECRETO-DEL-PROVEEDOR"
-    error = {"error": {"message": f"Unsupported value: 'temperature' ({secret})", "type": "invalid_request_error",
-                       "param": "temperature", "code": "unsupported_value"}}
+    error = {
+        "error": {
+            "message": f"Unsupported value: 'temperature' ({secret})",
+            "type": "invalid_request_error",
+            "param": "temperature",
+            "code": "unsupported_value",
+        }
+    }
     patch_settings(mocker, openai_settings())
     wire(mocker, httpx.Response(400, json=error))
 
@@ -219,13 +228,17 @@ def _key(settings: Settings) -> str:
     return LLMWrapper(settings).key("sistema", "usuario", "gpt-4o-mini", 1000, None, False)
 
 
-def test_the_default_cache_key_is_the_historical_one():
-    historical = make_key(
-        system="sistema", user="usuario", targets=[("openai", "gpt-4o-mini")], max_tokens=1000,
-        thinking_budget=None, temperature=0.3,
-    )
+def test_the_default_cache_key_is_deterministic_and_lives_in_the_versioned_completion_namespace():
+    from app.foundation.llm.cache import digest
+    from app.foundation.llm.wrapper import COMPLETION_NAMESPACE
 
-    assert _key(openai_settings()) == historical
+    expected = COMPLETION_NAMESPACE + digest(
+        {
+            "system": "sistema", "user": "usuario",
+            "targets": [["openai", "gpt-4o-mini", {"temperature": 0.3, "max_completion_tokens": 1000}]],
+        }
+    )  # fmt: skip
+    assert _key(openai_settings()) == expected and not expected.startswith("estimation:v1:")
 
 
 def test_incompatible_generation_configurations_do_not_share_a_cache_key():
@@ -241,4 +254,31 @@ def test_incompatible_generation_configurations_do_not_share_a_cache_key():
 
 
 def test_the_anthropic_cache_key_ignores_the_openai_only_options():
-    assert _key(anthropic_settings()) == _key(anthropic_settings(llm_send_temperature=False, llm_reasoning_effort="none"))
+    # El destino es Claude de verdad (con `gpt-4o-mini` el destino resuelto sería OpenAI): las opciones de OpenAI no entran.
+    def claude_key(settings: Settings) -> str:
+        return LLMWrapper(settings).key("sistema", "usuario", "claude-haiku-4-5", 1000, None, False)
+
+    assert claude_key(anthropic_settings()) == claude_key(
+        anthropic_settings(llm_send_temperature=False, llm_reasoning_effort="none")
+    )
+
+
+def test_an_explicit_gpt_under_anthropic_configuration_is_keyed_by_the_openai_options_it_receives():
+    # Destino OpenAI aunque el proveedor configurado sea Anthropic: las opciones que recibe SÍ distinguen la clave.
+    assert _key(anthropic_settings()) != _key(anthropic_settings(llm_reasoning_effort="low"))
+    assert _key(anthropic_settings()) != _key(anthropic_settings(llm_send_temperature=False))
+
+
+def test_an_openai_fallback_behind_a_claude_primary_is_keyed_by_the_options_it_receives():
+    fallback = {"openai_api_key": "sk-test", "fallback_provider": "openai", "fallback_model": "gpt-4o-mini"}
+
+    def key(settings: Settings, allow_fallback: bool) -> str:
+        return LLMWrapper(settings).key("s", "u", "claude-haiku-4-5", 1000, None, allow_fallback)
+
+    assert key(anthropic_settings(**fallback), True) != key(
+        anthropic_settings(**fallback, llm_reasoning_effort="low"), True
+    )
+    # Sin fallback (ID explícito) el destino es solo Claude: las opciones de OpenAI no intervienen.
+    assert key(anthropic_settings(**fallback), False) == key(
+        anthropic_settings(**fallback, llm_reasoning_effort="low"), False
+    )

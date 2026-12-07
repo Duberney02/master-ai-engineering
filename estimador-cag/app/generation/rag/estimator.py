@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import structlog
 
 from app.config import Settings
-from app.foundation.llm.runtime_config import RetrievalToggles, RuntimeRetrievalConfig
+from app.foundation.llm.runtime_config import RetrievalToggles, RuntimeRetrievalConfig, request_settings
 from app.foundation.llm.service import generate_from_messages
 from app.foundation.llm.structured import Generator, generate_structured
 from app.generation.rag.chunking.base import count_tokens
@@ -262,6 +262,10 @@ class GroundedEstimator:
         return await self._run(transcript, use_judge=use_judge)
 
     async def _run(self, transcript: str, *, use_judge: bool = True) -> EstimationRun:
+        async with request_settings(self.settings):  # reformulación y generación comparten la configuración efectiva
+            return await self._run_pinned(transcript, use_judge=use_judge)
+
+    async def _run_pinned(self, transcript: str, *, use_judge: bool = True) -> EstimationRun:
         with log_stage("reformulation", transcription_chars=len(transcript)):
             reformulation = await self.reformulate(transcript)
         query = reformulation.query

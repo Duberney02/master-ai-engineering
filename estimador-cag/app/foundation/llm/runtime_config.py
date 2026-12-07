@@ -18,6 +18,9 @@ final: un borrador y su crítica, o una estimación y su caché, nunca mezclan d
 de la siguiente solicitud; las que están en vuelo terminan con el modelo con el que empezaron.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -133,7 +136,36 @@ class RuntimeModelConfig:
         }
 
 
+# Configuración resuelta de la solicitud en curso (ver `request_settings`). Vacía fuera de una solicitud fijada.
+_pinned: ContextVar[Settings | None] = ContextVar("pinned_settings", default=None)
+
+
+@asynccontextmanager
+async def request_settings(settings: Settings, resolved: Settings | None = None) -> AsyncIterator[Settings]:
+    """Resuelve los overrides UNA vez y los fija hasta el final del bloque.
+
+    Dentro del bloque, `effective_settings` y `task_model` devuelven siempre esa copia, aunque Redis cambie entre fases
+    (reintentos, borrador y crítica, reformulación y generación). El cambio aplica a la siguiente solicitud. Un bloque
+    anidado reutiliza la resolución del exterior. `resolved` permite al llamador hacer la lectura de Redis por su cuenta
+    (por ejemplo, dentro de un plazo ya iniciado) y fijar ese resultado."""
+    current = _pinned.get()
+    if current is not None:
+        yield current
+        return
+    resolved = resolved or await _resolve_effective(settings)
+    token = _pinned.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _pinned.reset(token)
+
+
 async def effective_settings(settings: Settings) -> Settings:
+    pinned = _pinned.get()
+    return pinned if pinned is not None else await _resolve_effective(settings)
+
+
+async def _resolve_effective(settings: Settings) -> Settings:
     """Copia de `settings` con los overrides vigentes aplicados (la misma instancia si no hay ninguno).
 
     Un override cuyo proveedor ya no tiene clave configurada se ignora con un aviso en lugar de romper la solicitud.
@@ -159,6 +191,9 @@ async def effective_settings(settings: Settings) -> Settings:
 
 async def task_model(settings: Settings, knob: str) -> str | None:
     """Modelo propio de una tarea (override o `Settings`); `None` si usa el modelo primario."""
+    pinned = _pinned.get()
+    if pinned is not None:
+        return getattr(pinned, MODEL_KNOBS[knob]) or None
     overrides = await RuntimeModelConfig(settings).overrides()
     override = overrides.get(knob)
     if override and provider_key_configured(settings, provider_for_model(override, settings.llm_provider)):

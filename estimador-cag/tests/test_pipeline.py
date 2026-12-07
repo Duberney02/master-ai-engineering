@@ -29,7 +29,10 @@ RESULT = {
     ],
 }
 GOOD = json.dumps(RESULT)
-ENTRY = CachedEstimation(result=EstimationResult.model_validate(RESULT), model="m", provider="openai")
+# `identity`: la identidad de generación del pipeline de estos tests (modelo por defecto, opciones históricas, sin fallback).
+ENTRY = CachedEstimation(
+    result=EstimationResult.model_validate(RESULT), model="m", provider="openai", identity="gpt-4o-mini"
+)
 
 
 class Recorder:

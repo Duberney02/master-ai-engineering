@@ -42,6 +42,21 @@ FAKE_DOCKER = textwrap.dedent(
     cmd = argv[0] if argv else ""
     if cmd == "volume" and argv[1:2] == ["inspect"]:
         sys.exit(1 if os.environ.get("FAKE_NO_VOLUME") else 0)
+    if cmd == "network" and argv[1:2] == ["inspect"]:
+        # No network exists, unless FAKE_FOREIGN_NET (every name exists WITHOUT the harness label) or FAKE_OWNED_NET=<driver>
+        # (every name exists WITH the label of this project, the expected topology and that driver).
+        owned = os.environ.get("FAKE_OWNED_NET")
+        if not owned and not os.environ.get("FAKE_FOREIGN_NET"):
+            sys.exit(1)
+        if "-f" in argv:
+            fmt, name = argv[argv.index("-f") + 1], argv[-1]
+            if "Labels" in fmt:
+                print(os.environ["PROJECT"] if owned else "")
+            elif "Internal" in fmt:
+                print("true" if name.endswith("-int") else "false")
+            elif "Driver" in fmt:
+                print(owned or "bridge")
+        sys.exit(0)
     if cmd == "inspect":
         fmt, name = argv[2], argv[3]
         if "State.Running" in fmt:
@@ -192,9 +207,44 @@ class LauncherTest(unittest.TestCase):
         # networks: the isolated internal one plus the egress one of this project
         self.assertEqual(argv[argv.index("--network") + 1], f"{PROJECT}-int")
         connects = [c["argv"] for c in calls if c["argv"][:2] == ["network", "connect"]]
-        self.assertEqual([c[2] for c in connects], [f"{PROJECT}_default"])
+        self.assertEqual([c[2] for c in connects], [f"{PROJECT}-egress"])
+        # both networks are created by the harness with its ownership label and the expected topology
+        made = {c["argv"][-1]: c["argv"][2:-1] for c in calls if c["argv"][:2] == ["network", "create"]}
+        self.assertEqual(made[f"{PROJECT}-int"], ["--label", f"verify.harness={PROJECT}", "--internal"])
+        self.assertEqual(made[f"{PROJECT}-egress"], ["--label", f"verify.harness={PROJECT}"])
         # the credential never travels in an argument or in the output
         self.assertNotIn(KEY, done.stdout + done.stderr + json.dumps(calls))
+
+    def test_a_foreign_network_with_the_same_name_is_refused_untouched_before_any_container(self):
+        done, calls = self.launch(FAKE_FOREIGN_NET="1")
+        self.assert_refused_before_any_container(done, calls, "no pertenece a este arnés")
+        self.assertEqual([c for c in calls if c["argv"][:1] == ["network"] and c["argv"][1] != "inspect"], [])
+
+    def test_an_owned_network_with_a_driver_other_than_bridge_is_refused_before_any_container(self):
+        done, calls = self.launch(FAKE_OWNED_NET="macvlan")
+        self.assert_refused_before_any_container(done, calls, "no usa el driver bridge")
+        self.assertEqual([c for c in calls if c["argv"][:1] == ["network"] and c["argv"][1] != "inspect"], [])
+
+    def test_an_owned_bridge_network_is_reused_without_recreating_it(self):
+        done, calls = self.launch(FAKE_OWNED_NET="bridge")
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertEqual([c for c in calls if c["argv"][:2] == ["network", "create"]], [])
+        self.assertEqual(len(self.creates(calls)), 1)
+
+    def test_clean_never_disconnects_or_removes_a_foreign_network_with_the_same_name(self):
+        done, calls = self.launch(step="clean", FAKE_FOREIGN_NET="1")
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        touched = [c["argv"] for c in calls if c["argv"][:2] in (["network", "disconnect"], ["network", "rm"])]
+        self.assertEqual(touched, [])
+        self.assertIn(f"red {PROJECT}-int sin la etiqueta verify.harness={PROJECT}: se conserva", done.stdout)
+
+    def test_clean_disconnects_and_removes_only_owned_networks(self):
+        done, calls = self.launch(step="clean", FAKE_OWNED_NET="bridge")
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        disconnects = [c["argv"][2:] for c in calls if c["argv"][:2] == ["network", "disconnect"]]
+        self.assertEqual(disconnects, [[f"{PROJECT}-int", f"{PROJECT}-api-db-1"]])
+        removed = {c["argv"][2] for c in calls if c["argv"][:2] == ["network", "rm"]}
+        self.assertEqual(removed, {f"{PROJECT}-int", f"{PROJECT}-egress", f"{PROJECT}-egress-sim", f"{PROJECT}_default"})
 
     def test_a_custom_carried_ledger_name_is_the_one_that_is_passed(self):
         self.write_carry(ledger_body(), "stage-10A-ledger.other.json")

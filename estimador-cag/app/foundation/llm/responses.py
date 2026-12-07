@@ -22,6 +22,7 @@ import structlog
 from openai import AsyncOpenAI
 
 from app.config import ModelPrice, Settings
+from app.foundation.llm import lifecycle
 from app.foundation.llm.pricing import resolve_price, token_cost_usd
 from app.foundation.llm.service import _OPENAI_ERRORS, _close, _raise_provider_http_error
 from app.foundation.llm.wrapper import ProviderFailure
@@ -279,6 +280,9 @@ class ResponsesClient:
         Cancellation propagates untouched (`asyncio.CancelledError`).
         """
         payload = build_request(**request)
+        # Modelo retirado o incompatible con Responses: error saneado antes de llamar al proveedor.
+        params = {**payload, "reasoning_effort": (payload.get("reasoning") or {}).get("effort")}
+        lifecycle.ensure_usable("openai", payload["model"], "responses", params)
         if timeout_seconds is not None:
             # Also the SDK per-request timeout: a long reasoning call must not hit the shorter client default.
             payload["timeout"] = timeout_seconds

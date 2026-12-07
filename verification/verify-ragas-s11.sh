@@ -32,7 +32,10 @@ DB_CONTAINER="${PROJECT}-api-db-1"
 DB_NAME="estimator_s11eval"
 DB_URL="postgresql+asyncpg://estimator:estimator-dev@api-db:5432/${DB_NAME}"
 NET_INT="${PROJECT}-int"                      # interna: base de datos y API
-if [[ "$MODE" == real ]]; then NET_EGRESS="${PROJECT}_default"; else NET_EGRESS="${PROJECT}-egress-sim"; fi
+# Egreso: en MODE=real, bridge con salida; en el ensayo, interna (solo alcanza al fake). Nombre propio del arnés, fuera del
+# espacio de Compose (`<proyecto>_default`), para que ninguna red ajena pueda adoptarse por coincidencia de nombre.
+if [[ "$MODE" == real ]]; then NET_EGRESS="${PROJECT}-egress"; else NET_EGRESS="${PROJECT}-egress-sim"; fi
+NET_LABEL="verify.harness"                    # propiedad: valor = $PROJECT
 API="${PROJECT}-api"
 FAKE="${PROJECT}-fake"
 CACHE_FILE="$ROOT/.verification/cache/cl100k_base.tiktoken"
@@ -80,10 +83,33 @@ require_project
 log "paso=$STEP modo=$MODE proyecto=$PROJECT run=$RUN"
 guard
 
+# Redes propias del proyecto, idempotentes y con propiedad verificable. Cada red se crea con la etiqueta
+# `verify.harness=<proyecto>` y la topología esperada (interna o con salida). Una red preexistente con el mismo nombre solo
+# se reutiliza si lleva esa etiqueta, el driver `bridge` y la misma topología; si no, el paso se detiene SIN tocarla.
+net_owned() { [[ "$(docker network inspect -f "{{index .Labels \"$NET_LABEL\"}}" "$1" 2>/dev/null)" == "$PROJECT" ]]; }
+ensure_net() {  # ensure_net <nombre> <true|false: interna>
+  local name="$1" internal="$2"
+  if ! docker network inspect "$name" >/dev/null 2>&1; then
+    local flags=(--label "$NET_LABEL=$PROJECT"); [[ "$internal" == true ]] && flags+=(--internal)
+    docker network create "${flags[@]}" "$name" >/dev/null
+    return 0
+  fi
+  net_owned "$name" || { echo "ERROR: la red $name existe y no pertenece a este arnés ($NET_LABEL≠$PROJECT); no se usa ni se modifica" >&2; exit 2; }
+  [[ "$(docker network inspect -f '{{.Driver}}' "$name")" == bridge ]] \
+    || { echo "ERROR: la red $name no usa el driver bridge; no se usa ni se modifica" >&2; exit 2; }
+  [[ "$(docker network inspect -f '{{.Internal}}' "$name")" == "$internal" ]] \
+    || { echo "ERROR: la red $name no tiene la topología esperada (internal=$internal)" >&2; exit 2; }
+}
+ensure_networks() {
+  ensure_net "$NET_INT" true
+  if [[ "$MODE" == real ]]; then ensure_net "$NET_EGRESS" false; else ensure_net "$NET_EGRESS" true; fi
+}
+
 # `docker create` + `network connect` + `docker start -a` con límite de tiempo REAL: `timeout` solo mataría el cliente, así
 # que un vigilante detiene el contenedor y se comprueba que dejó de ejecutarse. Devuelve el código de salida del contenedor.
 run_limited() {  # run_limited <segundos> <nombre> <redes-extra|-> <args de docker create…>
   local seconds="$1" name="$2" extra="$3"; shift 3
+  ensure_networks
   docker rm -f "$name" >/dev/null 2>&1 || true
   OPENAI_API_KEY="$OPENAI_KEY" docker create --name "$name" "$@" >/dev/null
   [[ "$extra" == "-" ]] || for net in $extra; do docker network connect "$net" "$name"; done
@@ -122,10 +148,9 @@ step_prepare() {
   local exists
   exists="$(docker exec "$DB_CONTAINER" psql -U estimator -d estimator_test -Atc "select count(*) from pg_database where datname='$DB_NAME'")"
   [[ "$exists" == 1 ]] || docker exec "$DB_CONTAINER" psql -U estimator -d estimator_test -qc "CREATE DATABASE $DB_NAME"
-  docker network inspect "$NET_INT" >/dev/null 2>&1 || docker network create --internal "$NET_INT" >/dev/null
+  ensure_networks
   docker network connect --alias api-db "$NET_INT" "$DB_CONTAINER" 2>/dev/null || true
   if [[ "$MODE" == rehearsal ]]; then
-    docker network inspect "$NET_EGRESS" >/dev/null 2>&1 || docker network create --internal "$NET_EGRESS" >/dev/null
     docker rm -f "$FAKE" >/dev/null 2>&1 || true
     docker run -d --name "$FAKE" --network "$NET_EGRESS" -v "$ROOT/verification:/tools:ro" -w /tools "$NODE_IMAGE" node openai-fake.mjs >/dev/null
   fi
@@ -314,7 +339,7 @@ samples = data['samples'] if isinstance(data, dict) else data
 assert len(samples) == 1, f'se esperaba una muestra, hay {len(samples)}'
 json.dump(samples, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
 " "$samples" "$RUNDIR/samples-1.list.json"
-  run_script "$TIMEOUT_SECONDS" "${PROJECT}-score1" no "$NET_EGRESS" scripts/score_ragas_s11.py /evidence/samples-1.list.json --out /evidence/scores-1.json
+  run_script "$TIMEOUT_SECONDS" "${PROJECT}-score1" no "$NET_EGRESS" scripts/score_ragas_s11.py /evidence/samples-1.list.json --out /evidence/scores-1.json --usage-out /evidence/usage-1.json
 }
 
 step_functional() {  # gate cuantitativo determinista sobre una recolección del RUN: offline, sin red ni claves
@@ -355,11 +380,22 @@ step_gate() {
   run_script "$TIMEOUT_SECONDS" "${PROJECT}-gate" "$baseline_mount" "$NET_EGRESS" scripts/eval_generation_s11.py --gate
 }
 
+# Criterio de parada EFECTIVA: no basta un código distinto de 0 (un contenedor que falla al arrancar también lo da). El
+# contenedor debe haber sido detenido por el vigilante (SIGTERM/SIGKILL: 143 o 137), no seguir en ejecución y terminar en
+# la ventana [límite, límite + gracia de `docker stop` + margen], muy por debajo de su duración natural.
 step_selftest_timeout() {
-  log "autoprueba del vigilante de tiempo: un contenedor de 300 s con límite de 5 s debe detenerse"
-  local rc=0
-  run_limited 5 "${PROJECT}-sleeper" - --network "$NET_INT" --entrypoint sleep "$IMAGE" 300 || rc=$?
-  [[ "$rc" != 0 ]] && echo "OK: el contenedor se detuvo (código $rc) y ya no está en ejecución" || { echo "ERROR: no se detuvo"; exit 1; }
+  local limit=5 natural="${SELFTEST_SLEEP:-300}" grace=10 margin=20
+  log "autoprueba del vigilante de tiempo: un contenedor de ${natural} s con límite de ${limit} s debe detenerse"
+  local rc=0 t0 t1 elapsed
+  t0="$(date +%s)"
+  run_limited "$limit" "${PROJECT}-sleeper" - --network "$NET_INT" --entrypoint sleep "$IMAGE" "$natural" || rc=$?
+  t1="$(date +%s)"; elapsed=$((t1 - t0))
+  echo "selftest: código=$rc transcurrido=${elapsed}s ventana=[${limit},$((limit + grace + margin))]s"
+  if [[ "$rc" == 137 || "$rc" == 143 ]] && (( elapsed >= limit && elapsed <= limit + grace + margin )); then
+    echo "OK: el vigilante detuvo el contenedor (código $rc en ${elapsed} s) y ya no está en ejecución"
+  else
+    echo "ERROR: parada no acreditada (código $rc, ${elapsed} s): el contenedor no fue detenido por el vigilante"; exit 1
+  fi
 }
 
 step_clean() {
@@ -367,8 +403,18 @@ step_clean() {
   for name in "$API" "$FAKE" "${PROJECT}-ingest" "${PROJECT}-collect1" "${PROJECT}-score1" "${PROJECT}-collectids" "${PROJECT}-scoreids" "${PROJECT}-gateev" "${PROJECT}-functional" "${PROJECT}-scorefile" "${PROJECT}-collect" "${PROJECT}-baseline" "${PROJECT}-gate" "${PROJECT}-sleeper"; do
     docker rm -f "$name" >/dev/null 2>&1 && echo "contenedor $name eliminado" || true
   done
-  docker network disconnect "$NET_INT" "$DB_CONTAINER" >/dev/null 2>&1 || true
-  for net in "$NET_INT" "${PROJECT}-egress-sim"; do docker network rm "$net" >/dev/null 2>&1 && echo "red $net eliminada" || true; done
+  # La base solo se desconecta de la red interna si esta pertenece al arnés: una red ajena homónima no se toca.
+  if net_owned "$NET_INT"; then docker network disconnect "$NET_INT" "$DB_CONTAINER" >/dev/null 2>&1 || true; fi
+  # Solo se retiran las redes con la etiqueta de este arnés; una red homónima sin ella (ajena o heredada) se conserva y se
+  # informa. Las de Compose las retira `down`.
+  for net in "$NET_INT" "${PROJECT}-egress" "${PROJECT}-egress-sim" "${PROJECT}_default"; do
+    docker network inspect "$net" >/dev/null 2>&1 || continue
+    if net_owned "$net"; then
+      docker network rm "$net" >/dev/null && echo "red $net eliminada"
+    else
+      echo "red $net sin la etiqueta $NET_LABEL=$PROJECT: se conserva"
+    fi
+  done
   "${COMPOSE[@]}" down 2>&1 | tail -3
   docker ps -a --format '{{.Names}}' | grep "^${PROJECT}" || echo "sin contenedores ${PROJECT}"
   docker network ls --format '{{.Name}}' | grep "^${PROJECT}" || echo "sin redes ${PROJECT}"

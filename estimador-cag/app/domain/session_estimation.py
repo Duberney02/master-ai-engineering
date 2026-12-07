@@ -32,7 +32,7 @@ from app.domain.validation import (
     validate_text,
 )
 from app.foundation.guardrails.input import InputGuardrails
-from app.foundation.llm.runtime_config import RuntimeModelConfig, task_model
+from app.foundation.llm.runtime_config import effective_settings, request_settings, task_model
 from app.foundation.llm.service import generate_from_messages
 from app.foundation.llm.wrapper import Completion
 from app.foundation.prompts.loader import (
@@ -135,9 +135,8 @@ class SessionEstimationService:
         La estimación usa `estimator_model` (`.env`) salvo que haya un override en runtime del modelo primario, que
         la suplanta: el generador resuelve entonces el primario efectivo."""
         if task == "estimator":
-            if "primary_model" in await RuntimeModelConfig(self.settings).overrides():
-                return {}
-            model = self.settings.estimator_model
+            # Con un override del primario, `effective_settings` anula `estimator_model` (el generador usa el global).
+            model = (await effective_settings(self.settings)).estimator_model
         else:
             model = await task_model(self.settings, f"{task}_model")
         return {"model": model} if model else {}
@@ -164,8 +163,21 @@ class SessionEstimationService:
     async def estimate(
         self, session: Session, request: EstimationRequest, prompt_version: str, tier: Audience | None = None
     ) -> SessionOutcome:
-        # One budget from the entry of the request (adaptive path): guardrails and the wait for the session lock count.
+        # One budget from the entry of the request (adaptive path): the Redis read, the guardrails and the wait for the
+        # session lock all count, so the deadline is taken BEFORE resolving the configuration.
         deadline_at = self._adaptive.start_deadline() if self._adaptive is not None else None
+        resolved = await within_deadline(effective_settings(self.settings), deadline_at)
+        async with request_settings(self.settings, resolved):  # misma configuración en todas las fases del turno
+            return await self._estimate(session, request, prompt_version, tier, deadline_at)
+
+    async def _estimate(
+        self,
+        session: Session,
+        request: EstimationRequest,
+        prompt_version: str,
+        tier: Audience | None,
+        deadline_at: float | None,
+    ) -> SessionOutcome:
         await within_deadline(self.check_input(request, prompt_version), deadline_at)
         # Un turno por sesión a la vez: el siguiente ve el historial y los metadatos ya actualizados.
         await within_deadline(session.lock.acquire(), deadline_at)  # waiting for another turn counts too

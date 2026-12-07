@@ -18,6 +18,7 @@ from app.foundation.llm.service import (
     StreamMetrics,
     generate_estimation,
     generate_estimation_stream,
+    resolve_settings,
     validate_options,
 )
 
@@ -38,7 +39,8 @@ async def estimate(request: EstimationRequest) -> EstimationResponse:
         preprocessing=request.preprocessing,
     )
     options = _options(request)
-    result: LLMEstimationResult = await generate_estimation(request.transcription, options)
+    settings = await resolve_settings()
+    result: LLMEstimationResult = await generate_estimation(request.transcription, options, settings)
     return _response(result, request)
 
 
@@ -87,12 +89,15 @@ def _event(name: str, data) -> str:
 @router.post("/estimate/stream", response_class=StreamingResponse)
 async def estimate_stream(request: EstimationRequest) -> StreamingResponse:
     options = _options(request)
-    validate_options(options)
+    settings = await resolve_settings()  # una sola resolución: validación y generación usan los mismos overrides
+    validate_options(options, settings)
 
     async def events():
         metrics = StreamMetrics()
         try:
-            async with aclosing(generate_estimation_stream(request.transcription, metrics, options)) as stream:
+            async with aclosing(
+                generate_estimation_stream(request.transcription, metrics, options, settings)
+            ) as stream:
                 async for chunk in stream:
                     yield _event("token", {"text": chunk})
             if metrics.result is None:

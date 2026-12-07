@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
 from app.dependencies import get_runtime_config, get_runtime_retrieval_config
+from app.foundation.llm import lifecycle
 from app.foundation.llm.runtime_config import (
     MODEL_KNOBS,
     PROVIDER_KEY_FIELDS,
@@ -20,6 +21,7 @@ from app.foundation.llm.runtime_config import (
     provider_for_model,
     provider_key_configured,
 )
+from app.foundation.llm.wrapper import openai_request_options
 from app.generation.rag.schemas import SearchMode
 
 logger = structlog.get_logger(__name__)
@@ -38,19 +40,40 @@ class ModelUpdateRequest(BaseModel):
     models: dict[str, str | None] = Field(min_length=1)
 
 
+# Uso que exige cada knob: el chunker proposicional usa Structured Outputs nativo; los demás, generación de texto.
+KNOB_USES = {"propositional_chunker_model": "structured_output"}
+
+
+def _endpoint_params(knob: str, provider: str, settings: Settings) -> dict:
+    """Parámetros del payload que ese knob envía de verdad: Chat Completions con las opciones de OpenAI, y ninguno de
+    muestreo en los chunkers (su payload es Structured Outputs sin temperatura o Messages de Anthropic)."""
+    if knob in CHUNKER_PROVIDERS or provider != "openai":
+        return {}
+    return openai_request_options(settings)
+
+
 def available_models(settings: Settings) -> list[str]:
-    """Catálogo filtrado por las claves de proveedor realmente configuradas."""
-    return [
-        model
-        for model in settings.available_models_list()
-        if provider_key_configured(settings, provider_for_model(model, settings.llm_provider))
-    ]
+    """Catálogo filtrado por las claves de proveedor configuradas y por el registro local de retiradas."""
+    models = []
+    for model in settings.available_models_list():
+        provider = provider_for_model(model, settings.llm_provider)
+        if provider_key_configured(settings, provider) and not lifecycle.is_retired(provider, model):
+            models.append(model)
+    return models
 
 
 async def _payload(config: RuntimeModelConfig) -> dict:
     settings = config.settings
+    snapshot = await config.snapshot()
+    lifecycle.log_deprecations(
+        {
+            knob: (provider_for_model(item["effective"], settings.llm_provider), item["effective"])
+            for knob, item in snapshot.items()
+            if item["effective"]
+        }
+    )
     return {
-        "models": await config.snapshot(),
+        "models": snapshot,
         "available_models": available_models(settings),
         "embedding_model": settings.embedding_model,
         "embedding_model_note": EMBEDDING_MODEL_NOTE,
@@ -65,6 +88,9 @@ def _validate(knob: str, model: str | None, settings: Settings) -> None:
     if model not in settings.available_models_list():
         raise HTTPException(status_code=422, detail=f"El modelo '{model}' no está en el catálogo")
     provider = provider_for_model(model, settings.llm_provider)
+    reason = lifecycle.problem(provider, model, KNOB_USES.get(knob, "text"), _endpoint_params(knob, provider, settings))
+    if reason:
+        raise HTTPException(status_code=422, detail=reason)
     if not provider_key_configured(settings, provider):
         key = PROVIDER_KEY_FIELDS[provider].upper()
         raise HTTPException(status_code=400, detail=f"El modelo '{model}' requiere {key}, que no está configurada")

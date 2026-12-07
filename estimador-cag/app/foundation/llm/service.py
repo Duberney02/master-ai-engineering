@@ -56,14 +56,20 @@ from app.config import Settings, get_settings
 from app.domain.schemas.estimation import DEFAULT_NUM_EXAMPLES, Phase, PreprocessingMode
 from app.foundation.llm.runtime_config import effective_settings
 from app.foundation.llm.wrapper import Completion as _Completion
-from app.foundation.llm.wrapper import LLMWrapper, ProviderFailure, openai_request_options, total_cost
+from app.foundation.llm.wrapper import (
+    LLMWrapper,
+    ProviderFailure,
+    anthropic_request_options,
+    openai_output_options,
+    openai_request_options,
+    total_cost,
+)
 from app.foundation.prompts.examples import ExampleFormat, format_examples, select_examples
 
 logger = structlog.get_logger(__name__)
 
 # Límite de tokens de salida de Anthropic cuando la solicitud no indica uno
 # (comportamiento previo). En OpenAI, sin límite explícito se usa el del proveedor.
-_ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
 # La extracción de requisitos es una tarea corta y acotada.
 EXTRACTION_MAX_TOKENS = 2000
 
@@ -306,8 +312,13 @@ def _resolve_model(settings: Settings, options: GenerationOptions) -> str:
     return options.model
 
 
-def validate_options(options: GenerationOptions) -> None:
-    _resolve_model(get_settings(), options)
+async def resolve_settings() -> Settings:
+    """Configuración efectiva (con overrides) de UNA solicitud: se resuelve una vez y se reutiliza hasta el final."""
+    return await effective_settings(get_settings())
+
+
+def validate_options(options: GenerationOptions, settings: Settings | None = None) -> None:
+    _resolve_model(settings or get_settings(), options)
 
 
 def _prompt(options: GenerationOptions) -> str:
@@ -355,9 +366,11 @@ def _result(completion, phases, options, extracted, start) -> LLMEstimationResul
     )
 
 
-async def generate_estimation(transcription: str, options: GenerationOptions | None = None) -> LLMEstimationResult:
+async def generate_estimation(
+    transcription: str, options: GenerationOptions | None = None, settings: Settings | None = None
+) -> LLMEstimationResult:
     options = options or GenerationOptions()
-    settings = await effective_settings(get_settings())
+    settings = settings or await resolve_settings()
     model = _resolve_model(settings, options)
     start = time.monotonic()
 
@@ -416,10 +429,11 @@ async def generate_estimation_stream(
     transcription: str,
     metrics: StreamMetrics,
     options: GenerationOptions | None = None,
+    settings: Settings | None = None,
 ) -> AsyncIterator[str]:
     """Misma orquestación y metadatos que la respuesta normal; emite solo la estimación."""
     options = options or GenerationOptions()
-    settings = await effective_settings(get_settings())
+    settings = settings or await resolve_settings()
     model = _resolve_model(settings, options)
     start = time.monotonic()
     phases: list[PhaseResult] = []
@@ -599,6 +613,7 @@ async def _complete(
         allow_fallback,
         call,
         accept,
+        store,
     )
 
 
@@ -644,14 +659,7 @@ async def _close(resource) -> None:
             await result
 
 
-def _anthropic_options(max_tokens, thinking_budget):
-    limit = max_tokens or _ANTHROPIC_DEFAULT_MAX_TOKENS
-    if thinking_budget is None:
-        return {"max_tokens": limit}
-    return {
-        "max_tokens": max(limit, thinking_budget + 1024),
-        "thinking": {"type": "enabled", "budget_tokens": thinking_budget},
-    }
+_anthropic_options = anthropic_request_options  # una sola definición (también la usa la clave de caché)
 
 
 _OPENAI_ERRORS = {
@@ -679,20 +687,16 @@ async def _call_openai(
     client = AsyncOpenAI(
         api_key=settings.openai_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
     )
-    kwargs: dict = {}
-    if max_tokens is not None:
-        kwargs["max_completion_tokens"] = max_tokens
-    if store is not None:
-        # Explicit, never implied by omission: the provider's default for Chat Completions differs between its
-        # reference and its migration guide. `store=False` is NOT Zero Data Retention (abuse-monitoring logs may
-        # remain).
-        kwargs["store"] = store
+    # `store` explícito, nunca implícito por omisión: el valor por defecto de Chat Completions difiere entre la
+    # referencia del proveedor y su guía de migración. `store=False` NO es Zero Data Retention (pueden quedar
+    # registros de abuso).
+    kwargs = openai_output_options(max_tokens, store)
+    request_options = {**openai_request_options(settings), **kwargs}  # exactamente lo que se envía (sin el contenido)
     try:
         response = await client.chat.completions.create(
             model=model,
             messages=[{"role": "system", "content": system_prompt}, *_turns(user_message)],
-            **openai_request_options(settings),
-            **kwargs,
+            **request_options,
         )
     except Exception as exc:
         _raise_provider_http_error("OpenAI", exc, _OPENAI_ERRORS)
@@ -711,6 +715,7 @@ async def _call_openai(
         finish_reason=_finish_reason(choice.finish_reason),
         input_tokens=usage.prompt_tokens,
         output_tokens=usage.completion_tokens,
+        sent_payload={"model": model, **request_options},
     )
 
 
@@ -725,10 +730,11 @@ async def _call_anthropic(
     client = AsyncAnthropic(
         api_key=settings.anthropic_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
     )
+    request_options = _anthropic_options(max_tokens, thinking_budget)
     try:
         response = await client.messages.create(
             model=model,
-            **_anthropic_options(max_tokens, thinking_budget),
+            **request_options,
             system=system_prompt,
             messages=_turns(user_message),
         )
@@ -749,6 +755,7 @@ async def _call_anthropic(
         finish_reason=_finish_reason(response.stop_reason),
         input_tokens=response.usage.input_tokens,
         output_tokens=response.usage.output_tokens,
+        sent_payload={"model": model, **request_options},
     )
 
 
@@ -764,9 +771,9 @@ async def _stream_openai(
         api_key=settings.openai_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
     )
     stream = None
-    kwargs: dict = {}
-    if max_tokens is not None:
-        kwargs["max_completion_tokens"] = max_tokens
+    kwargs = openai_output_options(max_tokens, None)
+    request_options = {**openai_request_options(settings), **kwargs}
+    metrics.sent_payload = {"model": model, **request_options, "stream": True}
     try:
         stream = await client.chat.completions.create(
             model=model,
@@ -774,10 +781,9 @@ async def _stream_openai(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ],
-            **openai_request_options(settings),
+            **request_options,
             stream=True,
             stream_options={"include_usage": True},
-            **kwargs,
         )
         async for chunk in stream:
             metrics.model = chunk.model or metrics.model
@@ -814,10 +820,12 @@ async def _stream_anthropic(
     client = AsyncAnthropic(
         api_key=settings.anthropic_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
     )
+    request_options = _anthropic_options(max_tokens, thinking_budget)
+    metrics.sent_payload = {"model": model, **request_options, "stream": True}
     try:
         async with client.messages.stream(
             model=model,
-            **_anthropic_options(max_tokens, thinking_budget),
+            **request_options,
             system=system_prompt,
             messages=[{"role": "user", "content": user_message}],
         ) as stream:

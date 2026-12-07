@@ -27,9 +27,16 @@ from app.domain.validation import (
     validate_text,
 )
 from app.foundation.guardrails.input import InputGuardrails
-from app.foundation.llm.runtime_config import effective_settings
+from app.foundation.llm import lifecycle
+from app.foundation.llm.runtime_config import effective_settings, provider_for_model
 from app.foundation.llm.service import generate_from_prompts
-from app.foundation.llm.wrapper import Completion, total_cost
+from app.foundation.llm.wrapper import (
+    Completion,
+    generation_extras,
+    generation_identity,
+    openai_request_options,
+    total_cost,
+)
 from app.foundation.prompts.loader import available_versions, render_estimation_prompt
 from app.generation.cag.exact import CachedEstimation, EstimationCache, make_result_key
 from app.generation.cag.semantic import SemanticCache
@@ -152,22 +159,33 @@ class EstimationPipeline:
             if adaptive_outcome is not None:
                 return adaptive_outcome
         model = settings.effective_model()
-        key = make_result_key(request, prompt_version, settings.llm_provider, model)
+        # El proveedor sale del MISMO destino que ejecuta el wrapper (un GPT bajo LLM_PROVIDER=anthropic es OpenAI).
+        provider = provider_for_model(model, settings.llm_provider)
+        identity = generation_identity(settings, model)
+        # Destino efectivo retirado o incompatible: falla antes de leer cualquier caché de generación.
+        params = openai_request_options(settings) if provider == "openai" else ()
+        lifecycle.ensure_usable(provider, model, "text", params)
+        key = make_result_key(request, prompt_version, provider, model, generation_extras(settings, model))
         raw = await self.exact_cache.get(key)
-        entry = self._valid(CachedEstimation.parse(raw) if raw is not None else None)
+        entry = self._valid(CachedEstimation.parse(raw) if raw is not None else None, settings, identity)
         if entry is not None:
             logger.info("estimation_cache_hit", layer="exact", prompt_version=prompt_version)
             return self._cached(entry, prompt_version, started, "exact")
 
-        entry = self._valid(await self.semantic_cache.lookup(request, prompt_version, model))
+        entry = self._valid(await self.semantic_cache.lookup(request, prompt_version, identity), settings, identity)
         if entry is not None:
             await self.exact_cache.set(key, entry.model_dump(mode="json"))
             return self._cached(entry, prompt_version, started, "semantic")
 
         outcome = await self._generate_validated(request, prompt_version, started, settings)
-        entry = CachedEstimation(result=outcome.result, model=outcome.model, provider=outcome.provider)
+        entry = CachedEstimation(
+            result=outcome.result, model=outcome.model, provider=outcome.provider, identity=identity
+        )
         await self.exact_cache.set(key, entry.model_dump(mode="json"))
-        await self.semantic_cache.store(request, prompt_version, entry)
+        if identity == model:
+            await self.semantic_cache.store(request, prompt_version, entry)
+        else:  # opciones o fallback no históricos: la entrada se guarda bajo la misma identidad con la que se consulta
+            await self.semantic_cache.store(request, prompt_version, entry, identity)
         return outcome
 
     async def _run_adaptive(
@@ -191,7 +209,7 @@ class EstimationPipeline:
         namespace = await conductor.namespace()
         key = make_adaptive_result_key(request, prompt_version, namespace)
         raw = await self.exact_cache.get(key)
-        entry = self._valid(CachedEstimation.parse(raw) if raw is not None else None)
+        entry = self._valid(CachedEstimation.parse(raw) if raw is not None else None, self.settings)
         if entry is not None:
             conductor.record_cache_hit("exact", strategy=entry.strategy)
             return self._cached(entry, prompt_version, started, "exact")
@@ -225,11 +243,25 @@ class EstimationPipeline:
             await self.exact_cache.set(key, entry.model_dump(mode="json"))
         return outcome
 
-    @staticmethod
-    def _valid(entry: CachedEstimation | None) -> CachedEstimation | None:
-        """Un resultado cacheado que ya no cumple las reglas de negocio cuenta como fallo."""
+    def _valid(
+        self, entry: CachedEstimation | None, settings: Settings, identity: str | None = None
+    ) -> CachedEstimation | None:
+        """Un resultado cacheado que ya no cumple las reglas de negocio, o cuyo origen (modelo que lo generó) está
+        retirado o es incompatible con las opciones vigentes, cuenta como fallo."""
         if entry is None:
             return None
+        if identity is not None and entry.identity != identity:
+            # CAG: sin identidad de generación verificable (entrada histórica) o de otra configuración: no se reutiliza.
+            logger.info("cached_estimation_identity_mismatch", stamped=bool(entry.identity))
+            return None
+        # Entradas CAG: generadas con Chat Completions y las opciones vigentes. Entradas adaptativas (`executed_model`):
+        # se desconoce el endpoint del modelo ejecutado, así que solo se exige que no esté retirado.
+        chat = entry.provider == "openai" and not entry.executed_model
+        params = openai_request_options(settings) if chat else {}
+        for name in (entry.model, entry.executed_model):
+            if name and lifecycle.problem(entry.provider, name, "text", params):
+                logger.warning("cached_estimation_origin_unusable", model=name)
+                return None
         try:
             validate_result(entry.result)
         except ResultValidationError:

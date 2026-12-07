@@ -19,6 +19,7 @@ La evidencia de las 38 tareas del cambio `homelab-route-clients-through-go` est�
 | `verify-integration.sh` | Cancelación REST, SSE y del Lab de Go a Python real (`compose.integration.yml`, `estimador-cag/tests/integration_fixture.py`) |
 | `verify-parity.sh` | Matriz de paridad (`parity.json`, `parity-check.mjs`) |
 | `verify-ragas-s11.sh` | Evaluación RAGAS de la Sesión 11 en un entorno aislado: ensayo offline (`MODE=rehearsal`, proveedor simulado) y ejecución real (`MODE=real`, con coste) |
+| `verify-h3.sh` | Aislamiento H3 de la verificación offline de modelos: `selftest`, centinelas de los tres canales (`sentinels`) y topología efectiva de los servicios Python con y sin fake (`topology`) |
 | `verify-nginx.sh` | Nginx sobre un upstream simulado (`compose.nginx.yml`, `nginx-check.mjs`, `nginx-fixture.mjs`) |
 
 Los scripts resuelven las rutas respecto a la raíz del repositorio y pueden invocarse desde cualquier directorio.
@@ -78,7 +79,12 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
 - `estimador-cag/scripts/compare_compression_s11.py` compara offline, sin red ni IA, la compresión original y la vigente sobre los
   chunks reales de G1 a G6.
 - Proyecto `verify-s11*`; base `estimator_s11eval` en la red interna `<proyecto>-int`. Solo los procesos que llaman a OpenAI se
-  conectan además a la red con egreso. La caché semántica está desactivada y se habilitan el gate de alucinaciones y la aumentación.
+  conectan además a la red con egreso: `<proyecto>-egress` (bridge con salida) en `MODE=real` y `<proyecto>-egress-sim` (interna, solo
+  alcanza al fake) en el ensayo. El arnés crea sus redes con la etiqueta `verify.harness=<proyecto>`, driver `bridge` y la topología esperada; una
+  red homónima sin esa etiqueta, con otro driver o con otra topología detiene el paso sin tocarla, y `clean` solo desconecta y retira
+  las redes etiquetadas. Cada paso
+  que lanza un contenedor asegura también la red interna, de modo que `score-file` funciona sin `prepare`. `selftest-timeout` solo
+  pasa si el vigilante detuvo el contenedor (código 137 o 143) dentro de la ventana esperada; un fallo de arranque no cuenta. `score-1` guarda además `usage-1.json`. La caché semántica está desactivada y se habilitan el gate de alucinaciones y la aumentación.
 - Modelos: `EVAL_LLM_MODEL` (por defecto `gpt-4o-mini`) y `EVAL_JUDGE_MODEL` (por defecto el mismo). Compatibilidad de
   parámetros: `EVAL_SEND_TEMPERATURE` (por defecto `true`) y `EVAL_REASONING_EFFORT` (por defecto vacío = no se envía) se aplican
   al pipeline (`LLM_SEND_TEMPERATURE`, `LLM_REASONING_EFFORT`) y al juez RAGAS (`RAGAS_SEND_TEMPERATURE`, `RAGAS_REASONING_EFFORT`).
@@ -92,6 +98,39 @@ infraestructura, no la calidad semántica: con embeddings simulados el retrieval
   rechazan una clave ficticia. Los límites de tiempo detienen el contenedor y comprueban que dejó de ejecutarse.
 - Evidencias en `.verification/evidence/<proyecto>/<RUN>/`. `clean` elimina solo los recursos con el prefijo del proyecto.
 - Todos los límites (`RunConfig`, `--limit`, tiempos) acotan la amplificación, no el gasto: no hay tope de gasto por ejecución.
+
+## Aislamiento H3 de la verificación offline de modelos
+
+Las suites y evaluaciones del cambio `llm-model-lifecycle-management` (`api-test`, `api-eval`, `api-stress`, `api-lint` y sus
+arneses offline) no deben recibir configuración operativa ni salir a proveedores. Tres canales de configuración y una topología:
+
+| Canal / topología | Neutralización |
+|---|---|
+| Interpolación de Compose (`.env` del proyecto) | `--env-file /dev/null` |
+| Entorno heredado (variables exportadas) | `env -i` (entorno controlado) |
+| Dotenv de Python (`estimador-cag/.env`, leído desde `/app/.env`) | `/dev/null:/app/.env:ro` en `docker-compose.verify.yml` |
+| Red | Los servicios `api-*` y `api-db` solo están en la red `offline` (`internal: true`, sin NAT de salida); `api-uv` y los servicios Go quedan en la red por defecto porque descargan módulos |
+| Descargas en tiempo de ejecución | tiktoken usa la copia verificada (SHA-256 comprobado) de `.verification/cache/cl100k_base.tiktoken`, montada en `/opt/tiktoken-cache`. Desde un checkout limpio (y en CI, antes de `api-lint` y `api-test`) se aprovisiona con `verification/prepare.sh --tiktoken`; debe existir ANTES de levantar el Compose |
+| Evaluación con proveedor real | `api-eval` es offline. El recorrido real autorizado usa el servicio `api-eval-authorized` (perfil `authorized`, con salida a internet; se invoca por su nombre; ver el README de `estimador-cag`) o `verify-ragas-s11.sh` en `MODE=real` |
+
+```bash
+env -i PATH="$PATH" HOME="$HOME" HEAVY_LOCK=<archivo> \
+  docker compose --env-file /dev/null -p verify-<nombre> -f docker-compose.verify.yml run --rm api-test
+```
+
+```bash
+PROJECT=verify-h3 HEAVY_LOCK=<archivo> verification/verify-h3.sh selftest    # una sonda rota o cortada NO puede pasar por «limpia»
+PROJECT=verify-h3 HEAVY_LOCK=<archivo> verification/verify-h3.sh sentinels   # centinelas + control positivo por canal, sin imprimir valores
+PROJECT=verify-h3 HEAVY_LOCK=<archivo> verification/verify-h3.sh topology    # red y destinos de los servicios Python REALES, con y sin fake
+PROJECT=verify-h3 verification/verify-h3.sh clean
+```
+
+`sentinels` trabaja en un árbol temporal bajo `.verification/` (nunca toca `estimador-cag/.env`; compara su hash antes y después) y cada
+canal lleva un control positivo. Toda sonda exige código de salida cero y su línea `PROBE_END`; una línea esperada ausente es un fallo.
+`topology` renderiza el Compose real, comprueba que los servicios Python y la base solo están en una red interna (también con
+`docker inspect`) y, ejecutando `api-test`, `api-eval`, `api-stress` y `api-lint`, que `api.openai.com`, `api.anthropic.com` y una IP
+directa no son alcanzables, que tiktoken funciona sin red, que `api-test` alcanza la base efímera y el fake, y que sin el fake la llamada
+falla localmente. Registros en `.verification/evidence/<proyecto>/h3-*.log`.
 
 ## Reglas de seguridad
 

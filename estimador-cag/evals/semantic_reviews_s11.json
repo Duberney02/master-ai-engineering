@@ -26,6 +26,15 @@
       "date": "2026-11-29",
       "rationale": "Las evaluaciones independientes sobre código funcionalmente idéntico evidencian una variabilidad considerable del pipeline y del juez RAGAS. No existe evidencia concluyente de una regresión introducida por cambios de código. El gate cuantitativo complementario ha superado las cinco recolecciones históricas y las dos nuevas, y ha detectado los casos anteriores a la corrección de compresión.",
       "scope": "Aceptación explícita exclusivamente para esta evidencia de la Sesión 11. Reconoce el riesgo residual; no convierte el FAIL en PASS, no certifica calidad semántica global y no autoriza aceptar futuros FAIL (la revisión solo se aplica al archivo cuyo hash declara)."
+    },
+    {
+      "verdict_sha256": "ccf9676d1731bea6931dfd2c58b5b698438d57f2ae0ba527d33f31546621815f",
+      "evidence": ".verification/evidence/verify-s11f10a/f107a/gate-a5/verdict.json",
+      "decision": "accepted",
+      "reviewer": "Propietario del proyecto",
+      "date": "2026-12-07",
+      "rationale": "F10.7 etapa A (autorización F10.7-A-2026-12-07), muestras SHA-256 c65fbeabb8e23dd4772ce920ece5e912a65cb9cfc3444b19831d2347d629ea0e. D1–D3 superados: error relativo medio 0,0667, 5/6 consultas dentro de ±10 %, recall 0,979, precisión 0,535; las cuatro métricas RAGAS son completas y finitas. La revisión independiente confirmó que cinco muestras reproducen el total de referencia con partidas sustentadas. Limitaciones reconocidas: faithfulness 0,4442 frente a 0,5043 (−0,0601) y answer_relevancy 0,3122 frente a 0,3752 (−0,0630) incumplen la tolerancia 0,05; context_precision 0,6171 (+0,0041) y context_recall 0,5714 (+0,0357). G4 presenta un error material ya observado en S11: 700 h / 87,5 jornadas frente a 500 h / 62,5 (+200 h, +25 jornadas, +40 %), por imputar a una partida adicional la evidencia de un pipeline completo de otro presupuesto sin justificar su independencia ni descartar solapamientos. No se atribuye el FAIL a la variabilidad del juez.",
+      "scope": "Aceptación académica limitada al ejercicio F10 y exclusivamente al veredicto cuyo hash declara. No convierte el FAIL en PASS, no modifica scores.json ni verdict.json, no cambia métricas, tolerancias ni umbrales, no acredita una garantía general de calidad, no autoriza la activación operativa del primario, no elimina las comprobaciones pendientes antes del corte y no reutiliza la aceptación histórica de S11."
     }
   ],
   "documented_fails": [

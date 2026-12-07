@@ -203,10 +203,13 @@ internas, pipelines, entradas vagas, adversariales, regulatorias y plazos exigen
 código 1 si algún caso no aprueba (2 si el uso es incorrecto):
 
 ```bash
-# desde la raíz del repositorio; para un proveedor real exporta antes su clave (OPENAI_API_KEY o ANTHROPIC_API_KEY)
+# desde la raíz del repositorio. `api-eval` es OFFLINE (red interna, sin proveedores): sirve para --list y para los casos que
+# rechazan los guardrails locales.
 docker compose -f docker-compose.verify.yml run --rm api-eval --list
-docker compose -f docker-compose.verify.yml run --rm -e OPENAI_API_KEY api-eval --mode actor --limit 4     --output /app/evals/reports/actor.json
-docker compose -f docker-compose.verify.yml run --rm -e OPENAI_API_KEY api-eval --mode acb --case saas-01
+# Con un proveedor real (COSTE; solo con la autorización expresa del propietario) se usa el servicio `api-eval-authorized`
+# (perfil `authorized`: se activa al invocarlo por su nombre), con salida a internet; exporta antes su clave (OPENAI_API_KEY o ANTHROPIC_API_KEY) y no uses `env -i`:
+docker compose -f docker-compose.verify.yml --profile authorized run --rm -e OPENAI_API_KEY api-eval-authorized --mode actor --limit 4     --output /app/evals/reports/actor.json
+docker compose -f docker-compose.verify.yml --profile authorized run --rm -e OPENAI_API_KEY api-eval-authorized --mode acb --case saas-01
 ```
 
 Sin clave real (la del servicio es ficticia) los casos que llegan al proveedor terminan en error y el proceso devuelve 1;

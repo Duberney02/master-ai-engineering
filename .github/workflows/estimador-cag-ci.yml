@@ -5,9 +5,9 @@ name: estimador-cag CI
 on:
   push:
     branches: [master]
-    paths: ["estimador-cag/**", "estimator-web-go/**", "estimator-web-react/**", "docker-compose.yml", "docker-compose.verify.yml", ".env.example", "openspec/**", ".agents/**", ".github/workflows/estimador-cag-ci.yml"]
+    paths: ["estimador-cag/**", "estimator-web-go/**", "estimator-web-react/**", "docker-compose.yml", "docker-compose.verify.yml", ".env.example", "openspec/**", ".agents/**", ".github/workflows/estimador-cag-ci.yml", "verification/**"]
   pull_request:
-    paths: ["estimador-cag/**", "estimator-web-go/**", "estimator-web-react/**", "docker-compose.yml", "docker-compose.verify.yml", ".env.example", "openspec/**", ".agents/**", ".github/workflows/estimador-cag-ci.yml"]
+    paths: ["estimador-cag/**", "estimator-web-go/**", "estimator-web-react/**", "docker-compose.yml", "docker-compose.verify.yml", ".env.example", "openspec/**", ".agents/**", ".github/workflows/estimador-cag-ci.yml", "verification/**"]
 
 env:
   VERIFY: docker compose -f docker-compose.verify.yml
@@ -27,6 +27,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: $VERIFY build api-test
+      # `docker-compose.verify.yml` monta la caché verificada de tiktoken (SHA-256 comprobado) porque la red de api-test es
+      # interna: en un checkout limpio ese archivo no existe hasta prepararlo.
+      - name: Preparar la caché verificada de tiktoken
+        run: verification/prepare.sh --tiktoken
       - run: $VERIFY run --rm api-lint
       - run: $VERIFY run --rm api-test -v
       - name: Limpiar el proyecto de pruebas

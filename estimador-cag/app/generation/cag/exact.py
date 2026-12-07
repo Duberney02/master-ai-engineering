@@ -9,16 +9,22 @@ from app.foundation.llm.cache import EstimationCache, digest, make_key
 logger = structlog.get_logger(__name__)
 
 
-def make_result_key(request: EstimationRequest, prompt_version: str, provider: str, model: str) -> str:
-    """Clave de la caché exacta de resultados validados (distinta de la de completions)."""
-    return "estimation:v2:" + digest(
-        {
-            "request": request.model_dump(mode="json"),
-            "prompt_version": prompt_version,
-            "provider": provider,
-            "model": model,
-        }
-    )
+def make_result_key(
+    request: EstimationRequest, prompt_version: str, provider: str, model: str, options: dict | None = None
+) -> str:
+    """Clave de la caché exacta de resultados validados (distinta de la de completions).
+
+    `options` son los parámetros efectivos que NO son los históricos (`LLM_SEND_TEMPERATURE=false`,
+    `LLM_REASONING_EFFORT`): solo entran en la clave cuando existen, de modo que la clave histórica no cambia."""
+    payload = {
+        "request": request.model_dump(mode="json"),
+        "prompt_version": prompt_version,
+        "provider": provider,
+        "model": model,
+    }
+    if options:
+        payload["options"] = options
+    return "estimation:v2:" + digest(payload)
 
 
 class CachedEstimation(BaseModel):
@@ -31,6 +37,9 @@ class CachedEstimation(BaseModel):
     # (`model` then carries the adaptive cache namespace tag, so entries of different configurations never mix).
     strategy: str = ""
     executed_model: str = ""
+    # CAG entries: identity of the generation that produced it (model + non-historical options + fallback). Entries
+    # written before this field existed have none: their configuration cannot be verified, so they are not reused.
+    identity: str = ""
 
     @classmethod
     def parse(cls, raw: object) -> "CachedEstimation | None":

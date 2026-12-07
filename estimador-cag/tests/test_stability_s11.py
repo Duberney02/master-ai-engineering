@@ -98,7 +98,9 @@ def test_an_incomplete_collection_persists_the_failures_without_scores(tmp_path)
 
     samples = json.loads((evidence / "samples.json").read_text(encoding="utf-8"))
     verdict = json.loads((evidence / "verdict.json").read_text(encoding="utf-8"))
-    assert code == 1 and samples["failures"] and verdict["verdict"] is None
+    # Un FAIL persiste `passed=false` con su motivo (requisito «Evidencia de un FAIL»), aunque no llegara a puntuarse.
+    assert code == 1 and samples["failures"] and verdict["exit_code"] == 1 and verdict["verdict"]["passed"] is False
+    assert any("recolección incompleta" in reason for reason in verdict["verdict"]["integrity"])
     assert json.loads((evidence / "scores.json").read_text(encoding="utf-8"))["means"] is None
 
 
@@ -212,7 +214,11 @@ def test_the_scorer_cli_writes_the_usage_file(tmp_path):
 
     usage = json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))
     scores = json.loads((tmp_path / "scores.json").read_text(encoding="utf-8"))
-    assert out["code"] == 0 and scores == [{"id": "G1", "scores": {"context_recall": 1.0}}]
+    digest = hashlib.sha256((tmp_path / "samples.json").read_bytes()).hexdigest()  # el archivo realmente consumido
+    assert out["code"] == 0 and scores == [
+        {"id": "G1", "scores": {"context_recall": 1.0}, "samples_artifact_sha256": digest}
+    ]
+    assert usage["samples_artifact_sha256"] == digest
     assert (
         usage["input_tokens"] == 7 * out["calls"]
         and usage["output_tokens"] == 3 * out["calls"]

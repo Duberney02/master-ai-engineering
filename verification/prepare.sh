@@ -2,11 +2,14 @@
 # Prepara el estado local de los arneses (`.verification/`, ignorado por Git) desde un clon limpio.
 #   verification/prepare.sh            # genera envs ficticios, certificado efímero, caché de tiktoken y fixtures
 #   verification/prepare.sh --build    # además construye las imágenes de pruebas y de la pila (pesado)
+#   verification/prepare.sh --tiktoken # solo lo mínimo para las suites Python: envs ficticios, certificado y la caché verificada
+#                                      # de tiktoken que monta docker-compose.verify.yml (sin adjuntos ni imágenes; lo usa CI)
 # Requiere las imágenes de pruebas ya construidas (o --build). El único paso con red es la descarga de cl100k_base.tiktoken.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 BUILD=0; [[ "${1:-}" == "--build" ]] && BUILD=1
+ONLY_TIKTOKEN=0; [[ "${1:-}" == "--tiktoken" ]] && ONLY_TIKTOKEN=1
 
 if [[ "$BUILD" == 1 ]]; then
   log "construcción de las imágenes de pruebas (docker-compose.verify.yml)"
@@ -45,6 +48,8 @@ open("/cache/cl100k_base.tiktoken", "wb").write(data)
 print("descargado y verificado")' || { rm -f "$TIKTOKEN_FILE"; echo "ERROR: no se pudo descargar o verificar cl100k_base.tiktoken" >&2; exit 1; }
   [[ "$(sha256sum "$TIKTOKEN_FILE" | cut -d' ' -f1)" == "$TIKTOKEN_SHA256" ]] || { rm -f "$TIKTOKEN_FILE"; echo "ERROR: el SHA-256 del archivo no coincide" >&2; exit 1; }
 fi
+
+[[ "$ONLY_TIKTOKEN" == 1 ]] && { echo "preparación de tiktoken OK ($TIKTOKEN_FILE)"; exit 0; }
 
 log "adjuntos sintéticos (PDF y DOCX) para los recorridos de extremo a extremo"
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$ROOT/estimador-cag:/app:ro" -w /app --entrypoint python "$VERIFY_API_IMAGE" -c "

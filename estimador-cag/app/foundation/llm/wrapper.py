@@ -9,11 +9,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings
-from app.foundation.llm.cache import EstimationCache, make_key
+from app.foundation.llm import lifecycle
+from app.foundation.llm.cache import EstimationCache, digest
 from app.foundation.llm.pricing import resolve_price, token_cost_usd
 from app.foundation.llm.runtime_config import provider_for_model
 
 logger = structlog.get_logger(__name__)
+COMPLETION_NAMESPACE = "estimation:completion:v2:"
 SUCCESS_REASONS = {"stop", "end_turn", "stop_sequence"}
 
 
@@ -34,6 +36,53 @@ def openai_request_options(settings: Settings) -> dict:
     return options
 
 
+# Límite de tokens de salida de Anthropic cuando la solicitud no indica uno.
+ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
+
+
+def anthropic_request_options(max_tokens, thinking_budget) -> dict:
+    """Límites de salida y pensamiento que envía el adaptador a Anthropic (omitido: valor por defecto)."""
+    limit = max_tokens or ANTHROPIC_DEFAULT_MAX_TOKENS
+    if thinking_budget is None:
+        return {"max_tokens": limit}
+    return {
+        "max_tokens": max(limit, thinking_budget + 1024),
+        "thinking": {"type": "enabled", "budget_tokens": thinking_budget},
+    }
+
+
+def openai_output_options(max_tokens, store) -> dict:
+    """Límite de salida y `store` que el adaptador envía a OpenAI: solo si son explícitos (omitido ≠ `False`)."""
+    options: dict = {}
+    if max_tokens is not None:
+        options["max_completion_tokens"] = max_tokens
+    if store is not None:
+        options["store"] = store
+    return options
+
+
+def generation_extras(settings: Settings, model: str | None = None) -> dict:
+    """Parte de la identidad de generación que NO es la histórica: opciones de OpenAI no por defecto (si algún destino
+    es OpenAI) y el fallback configurado. Vacío con la configuración histórica sin fallback: la clave no cambia.
+    El proveedor del primario sale del MISMO destino que resuelve el wrapper (`provider_for_model`)."""
+    extras: dict = {}
+    primary = provider_for_model(model or settings.effective_model(), settings.llm_provider)
+    if "openai" in (primary, settings.fallback_provider):
+        if not settings.llm_send_temperature:
+            extras["temperature"] = None
+        if settings.llm_reasoning_effort:
+            extras["reasoning_effort"] = settings.llm_reasoning_effort
+    if settings.fallback_provider:
+        extras["fallback"] = [settings.fallback_provider, settings.fallback_model]
+    return extras
+
+
+def generation_identity(settings: Settings, model: str) -> str:
+    """Valor del filtro `model` de la caché semántica: el modelo solo si la identidad es la histórica."""
+    extras = generation_extras(settings, model)
+    return model if not extras else f"{model}#{digest(extras)[:12]}"
+
+
 class ProviderFailure(HTTPException):
     def __init__(self, status_code: int, detail: str, *, retryable: bool = False):
         super().__init__(status_code=status_code, detail=detail)
@@ -52,6 +101,10 @@ class Completion(BaseModel):
     cache_hit: bool = False
     estimated_cost_usd: float | None = None
     request_cost_usd: float | None = None
+    # Parámetros que el adaptador envió de verdad al SDK en el intento que respondió (modelo, muestreo, límites de
+    # salida, pensamiento…; sin el contenido). No se guardan en la caché: describen ESTA ejecución (un acierto los deja
+    # vacíos).
+    sent_payload: dict = Field(default_factory=dict, exclude=True)
 
 
 def total_cost(values: list[float | None]) -> float | None:
@@ -86,20 +139,34 @@ class LLMWrapper:
         max_tokens: int | None,
         thinking_budget: int | None,
         allow_fallback: bool,
+        store: bool | None = None,
     ) -> str:
-        options = openai_request_options(self.settings) if self.settings.llm_provider == "openai" else {}
-        payload: dict = {
-            "system": system,
-            "user": user,
-            "targets": list(self.targets(model, allow_fallback)),
-            "max_tokens": max_tokens,
-            "thinking_budget": thinking_budget,
-            # 0,3 por defecto (clave histórica); None si se omite o si el proveedor no es OpenAI.
-            "temperature": options.get("temperature"),
-        }
-        if "reasoning_effort" in options:  # solo si está configurado: la clave por defecto no cambia
-            payload["reasoning_effort"] = options["reasoning_effort"]
-        return make_key(**payload)
+        # Cada destino lleva las opciones que RECIBE su SDK, con independencia del proveedor configurado: un GPT bajo
+        # `LLM_PROVIDER=anthropic` o un fallback de OpenAI tras un primario de Claude reciben temperatura y esfuerzo.
+        # Opciones EFECTIVAS de cada destino: las mismas que recibe su SDK (muestreo, esfuerzo, `store`, límites).
+        targets = [
+            [
+                provider,
+                name,
+                {**self._params(provider), **openai_output_options(max_tokens, store)}
+                if provider == "openai"
+                else anthropic_request_options(max_tokens, thinking_budget),
+            ]
+            for provider, name in self.targets(model, allow_fallback)
+        ]
+        # `thinking_budget` solo cuenta dentro de los destinos Anthropic que lo reciben (`anthropic_request_options`):
+        # un destino OpenAI no lo envía y no debe separar claves de payloads equivalentes.
+        payload: dict = {"system": system, "user": user, "targets": targets}
+        # Namespace propio y versionado: la clave de la base (`estimation:v1:`) no distinguía las opciones del destino
+        # real en varias configuraciones, así que sus entradas quedan inalcanzables (no se borran de Redis: caducan).
+        return COMPLETION_NAMESPACE + digest(payload)
+
+    def _params(self, provider: str) -> dict:
+        return openai_request_options(self.settings) if provider == "openai" else {}
+
+    def _ensure_target(self, provider: str, model: str) -> None:
+        """Ciclo de vida del destino efectivo, tras resolverlo y antes de leer la caché o llamar al proveedor."""
+        lifecycle.ensure_usable(provider, model, "text", self._params(provider))
 
     @staticmethod
     def _accepted(accept: Callable[[str], bool] | None, text: str) -> bool:
@@ -130,6 +197,11 @@ class LLMWrapper:
                 return None
             result = Completion.model_validate(raw, strict=True)
             if not self._cacheable(result):
+                return None
+            origin = lifecycle.problem(result.provider, result.model, "text", self._params(result.provider))
+            if origin:
+                # Respuesta de otro destino (p. ej. un fallback o snapshot) retirado o incompatible: no se sirve.
+                logger.warning("cache_entry_origin_unusable", model=result.model, provider=result.provider)
                 return None
             if not self._accepted(accept, result.text):
                 logger.warning("cache_entry_not_accepted")
@@ -192,15 +264,19 @@ class LLMWrapper:
         allow_fallback: bool,
         call: Callable[[str, str], Awaitable[Completion]],
         accept: Callable[[str], bool] | None = None,
+        store: bool | None = None,
     ) -> Completion:
-        key = self.key(system, user, model, max_tokens, thinking_budget, allow_fallback)
+        targets = list(self.targets(model, allow_fallback))
+        self._ensure_target(*targets[0])
+        key = self.key(system, user, model, max_tokens, thinking_budget, allow_fallback, store)
         cached = await self._cached(key, accept)
         if cached is not None:
             return cached
         started = time.monotonic()
-        targets = list(self.targets(model, allow_fallback))
         for index, (provider, target_model) in enumerate(targets):
             try:
+                if index:
+                    self._ensure_target(provider, target_model)  # fallback alcanzado por un fallo transitorio
                 result = await call(provider, target_model)
                 result.provider = provider
                 return await self._finish(key, result, started, accept)
@@ -221,6 +297,8 @@ class LLMWrapper:
         result: Completion,
         call: Callable[[str, str, Completion], AsyncIterator[str]],
     ) -> AsyncIterator[str]:
+        targets = list(self.targets(model, allow_fallback))
+        self._ensure_target(*targets[0])
         key = self.key(system, user, model, max_tokens, thinking_budget, allow_fallback)
         cached = await self._cached(key)
         if cached is not None:
@@ -228,11 +306,12 @@ class LLMWrapper:
             yield result.text
             return
         started = time.monotonic()
-        targets = list(self.targets(model, allow_fallback))
         for index, (provider, target_model) in enumerate(targets):
             attempt = Completion(provider=provider, model=target_model, usage_available=False)
             chunks: list[str] = []
             try:
+                if index:
+                    self._ensure_target(provider, target_model)  # fallback alcanzado por un fallo transitorio
                 async with aclosing(call(provider, target_model, attempt)) as source:
                     async for chunk in source:
                         chunks.append(chunk)

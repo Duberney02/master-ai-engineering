@@ -155,10 +155,14 @@ class SemanticCache:
         logger.info("semantic_cache_hit", similarity=similarity, **values)
         return entry
 
-    async def store(self, request: EstimationRequest, prompt_version: str, entry: CachedEstimation) -> None:
+    async def store(
+        self, request: EstimationRequest, prompt_version: str, entry: CachedEstimation, model: str | None = None
+    ) -> None:
+        """`model` es la identidad de generación con la que se consultará (la de `lookup`); por defecto, el modelo
+        que generó la entrada."""
         if not self.enabled or self._too_long(request):
             return
-        values = attributes(request, prompt_version, entry.model or self.settings.effective_model())
+        values = attributes(request, prompt_version, model or entry.model or self.settings.effective_model())
         try:
             vector = await self._embed(semantic_text(request))
             cache = await self._cache()

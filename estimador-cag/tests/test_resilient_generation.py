@@ -102,10 +102,14 @@ def test_keys_include_all_inputs_and_fallback_policy():
     wrapper = LLMWrapper(priced())
     base = ["system", "user", "model", 1000, None, True]
     key = wrapper.key(*base)
-    for position, value in enumerate(["system2", "user2", "model2", 2000, 2048]):
+    for position, value in enumerate(["system2", "user2", "model2", 2000]):
         changed = base.copy()
         changed[position] = value
         assert wrapper.key(*changed) != key
+    # `thinking_budget` solo es entrada de la clave donde un destino Anthropic lo recibe; el destino OpenAI no lo envía.
+    assert wrapper.key(*base[:4], 2048, True) == key
+    claude = ["system", "user", "claude-haiku-4-5", 1000]
+    assert wrapper.key(*claude, 2048, True) != wrapper.key(*claude, None, True)
     fallback = LLMWrapper(priced(anthropic_api_key="test", fallback_provider="anthropic", fallback_model="claude"))
     assert fallback.key(*base) != key
     assert fallback.key(*base[:-1], False) == key

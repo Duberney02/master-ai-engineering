@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import itertools
 import json
 import random
 import sys
@@ -81,9 +83,19 @@ class GateVerdict:
     passed: bool
     regressions: list[Regression] = field(default_factory=list)
     dangling_citations: int = 0
+    # Fallos de integridad (recolección o puntuación): se deciden ANTES que los umbrales y nunca admiten un PASS.
+    integrity: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.passed and self.integrity:
+            raise ValueError("un fallo de integridad nunca es un PASS")
+
+    @property
+    def exit_code(self) -> int:
+        return 0 if self.passed else 1
 
     def failures(self) -> list[str]:
-        reasons = [regression.describe() for regression in self.regressions]
+        reasons = [*self.integrity, *(regression.describe() for regression in self.regressions)]
         if self.dangling_citations:
             reasons.append(f"citas colgantes: {self.dangling_citations} (debe ser 0)")
         return reasons
@@ -133,32 +145,44 @@ def format_scores(scores: dict[str, float | None]) -> str:
     return " · ".join(f"{name}={'n/d' if value is None else f'{value:.3f}'}" for name, value in scores.items())
 
 
+def evaluate_gate(
+    collected: Collected, scorer: Scorer, baseline: dict[str, float], *, tolerance: float = TOLERANCE
+) -> tuple[GateVerdict, list[dict] | None]:
+    """ÚNICA decisión del gate: (veredicto, filas puntuadas o `None` si no se puntuó).
+
+    La integridad de la recolección y de la puntuación se comprueba antes que los umbrales; el código de salida y la
+    evidencia persistida salen de este veredicto."""
+    dangling = collected.dangling_citations
+    if not collected.complete:  # antes de puntuar: no se gasta en un juez sobre una muestra incompleta
+        failed = ", ".join(f"{item['id']} ({item['error_type']})" for item in collected.failures)
+        reason = f"recolección incompleta, fallaron {len(collected.failures)} consultas: {failed}"
+        print(f"FAIL: {reason}.")
+        return GateVerdict(passed=False, dangling_citations=dangling, integrity=[reason]), None
+    rows = scorer(collected.samples, METRICS)
+    problems = incomplete_scores(collected.samples, rows)
+    if problems:  # sin medias: un agregado sobre filas inválidas o de más no decide nada
+        print("FAIL: puntuación incompleta:")
+        for problem in problems:
+            print(f"  - {problem}")
+        return GateVerdict(passed=False, dangling_citations=dangling, integrity=problems), rows
+    current = mean_scores(rows)
+    print(f"Medias actuales: {format_scores(current)}")
+    print(f"Línea base:      {format_scores(baseline)}")
+    verdict = gate_verdict(current, baseline, dangling, tolerance)
+    if verdict.passed:
+        print(f"PASS: ninguna métrica cae más de {tolerance} y no hay citas colgantes.")
+    else:
+        print("FAIL:")
+        for reason in verdict.failures():
+            print(f"  - {reason}")
+    return verdict, rows
+
+
 def run_gate(
     collected: Collected, scorer: Scorer, baseline: dict[str, float], *, tolerance: float = TOLERANCE
 ) -> int:
     """Puntúa las muestras, decide y devuelve el código de salida (0 = PASS, 1 = FAIL)."""
-    if not collected.complete:  # antes de puntuar: no se gasta en un juez sobre una muestra incompleta
-        failed = ", ".join(f"{item['id']} ({item['error_type']})" for item in collected.failures)
-        print(f"FAIL: recolección incompleta, fallaron {len(collected.failures)} consultas: {failed}.")
-        return 1
-    rows = scorer(collected.samples, METRICS)
-    current = mean_scores(rows)
-    problems = incomplete_scores(collected.samples, rows)
-    if problems:
-        print("FAIL: puntuación incompleta:")
-        for problem in problems:
-            print(f"  - {problem}")
-        return 1
-    print(f"Medias actuales: {format_scores(current)}")
-    print(f"Línea base:      {format_scores(baseline)}")
-    verdict = gate_verdict(current, baseline, collected.dangling_citations, tolerance)
-    if verdict.passed:
-        print(f"PASS: ninguna métrica cae más de {tolerance} y no hay citas colgantes.")
-        return 0
-    print("FAIL:")
-    for reason in verdict.failures():
-        print(f"  - {reason}")
-    return 1
+    return evaluate_gate(collected, scorer, baseline, tolerance=tolerance)[0].exit_code
 
 
 def write_gate_evidence(
@@ -170,9 +194,12 @@ def write_gate_evidence(
     baseline: dict[str, float],
     tolerance: float,
     usage: dict | None,
-    exit_code: int,
+    verdict: GateVerdict,
 ) -> None:
-    """Persiste la evidencia individual del gate (muestras, puntuaciones por consulta, medias, tokens y veredicto)."""
+    """Persiste la evidencia individual del gate (muestras, puntuaciones por consulta, medias, tokens y veredicto).
+
+    `verdict` es la decisión ya tomada por `evaluate_gate`: se persiste tal cual, con su código de salida, y nunca se
+    vuelve a calcular desde las medias. Las filas se conservan sin truncar ni corregir (un infinito consta como tal)."""
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "samples.json").write_text(
         json.dumps(
@@ -188,22 +215,30 @@ def write_gate_evidence(
         + "\n",
         encoding="utf-8",
     )
-    means = mean_scores(rows) if rows else None
+    # Medias solo de una puntuación íntegra: sobre filas inválidas o de más serían un agregado aparente.
+    means = mean_scores(rows) if rows and not verdict.integrity else None
     scores = {
-        "per_query": [{"id": s["id"], "scores": r} for s, r in zip(collected.samples, rows or [], strict=False)],
+        # Sin truncar: una fila de más (fallo de integridad del puntuador) consta con `id` nulo y no pasa por completa.
+        "per_query": [
+            {"id": s["id"] if s else None, "scores": r}
+            for s, r in itertools.zip_longest(collected.samples, rows or [])
+            if r is not None
+        ],
         "means": means,
         "usage": usage or None,  # tokens que la API reportó; no es facturación
     }
+    if rows:
+        # Solo un resultado PUNTUADO registra el hash del archivo de muestras que se acaba de escribir y consumió el
+        # puntuador. Una recolección incompleta sale antes de puntuar: su `scores.json` no lleva hash ni es evidencia.
+        scores["samples_artifact_sha256"] = hashlib.sha256((directory / "samples.json").read_bytes()).hexdigest()
     (directory / "scores.json").write_text(json.dumps(scores, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    verdict = None
-    if means is not None:
-        result = gate_verdict(means, baseline, collected.dangling_citations, tolerance)
-        verdict = {
-            "passed": result.passed,
-            "failures": result.failures(),
-            "dangling_citations": result.dangling_citations,
-        }
-    payload = {"exit_code": exit_code, "tolerance": tolerance, "baseline": baseline, "verdict": verdict}
+    decided = {
+        "passed": verdict.passed,
+        "failures": verdict.failures(),
+        "dangling_citations": verdict.dangling_citations,
+        "integrity": verdict.integrity,
+    }
+    payload = {"exit_code": verdict.exit_code, "tolerance": tolerance, "baseline": baseline, "verdict": decided}
     (directory / "verdict.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
@@ -259,7 +294,6 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer: Scorer | 
         entries = random.Random(args.seed).sample(golden, k=min(args.sample, len(golden)))
 
     usage: dict = {}
-    captured: dict[str, list] = {}
     injected_scorer = scorer is not None  # las pruebas inyectan un puntuador falso
     if scorer is None:
         from score_ragas_s11 import score_samples
@@ -284,15 +318,10 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer: Scorer | 
         collected, corpus = asyncio.run(
             collect_and_fingerprint(used, entries, use_judge=not args.no_judge, session_factory=session_factory)
         )
-        base_scorer = scorer
-
-        def scorer(samples, metrics):  # noqa: E306 - recuerda las filas para persistirlas
-            captured["rows"] = base_scorer(samples, metrics)
-            return captured["rows"]
 
     if not args.gate:
         return run_monitor(collected, scorer)
-    code = run_gate(collected, scorer, baseline, tolerance=args.tolerance)
+    verdict, rows = evaluate_gate(collected, scorer, baseline, tolerance=args.tolerance)
     if args.evidence_dir is not None:
         from score_ragas_s11 import JUDGE_MODEL
 
@@ -301,19 +330,20 @@ def main(argv: Sequence[str] | None = None, *, estimator=None, scorer: Scorer | 
             samples=len(collected.samples),
             judge_model="fake" if injected_scorer else JUDGE_MODEL,
             corpus=corpus,
+            observed_models=getattr(getattr(used, "observed_models", None), "summary", lambda: None)(),
         )
         write_gate_evidence(
             args.evidence_dir,
             manifest=manifest,
             collected=collected,
-            rows=captured.get("rows"),
+            rows=rows,
             baseline=baseline,
             tolerance=args.tolerance,
             usage=usage,
-            exit_code=code,
+            verdict=verdict,
         )
         print(f"Evidencia del gate escrita en {args.evidence_dir}.")
-    return code
+    return verdict.exit_code
 
 
 if __name__ == "__main__":

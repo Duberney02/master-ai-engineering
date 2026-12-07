@@ -20,6 +20,7 @@ from app.domain.schemas import EstimationRequest
 from app.domain.schemas.acb import AuditIteration, AuditTrace, BossDecision, DefectSummary
 from app.domain.schemas.critic import CriticFeedback, Verdict
 from app.domain.session_estimation import Draft, Feedback, SessionEstimationService, SessionOutcome
+from app.foundation.llm.runtime_config import request_settings
 from app.foundation.llm.wrapper import Completion
 from app.generation.agentic.boss import decide
 from app.generation.agentic.critic import CriticService, render_feedback_message
@@ -44,6 +45,12 @@ class ActorCriticBoss:
         self.max_iterations = max_iterations or service.settings.boss_max_iterations
 
     async def run(
+        self, session: Session, request: EstimationRequest, prompt_version: str, tier: Audience | None = None
+    ) -> AcbOutcome:
+        async with request_settings(self.service.settings):  # actor, crítico y boss comparten la configuración efectiva
+            return await self._run(session, request, prompt_version, tier)
+
+    async def _run(
         self, session: Session, request: EstimationRequest, prompt_version: str, tier: Audience | None = None
     ) -> AcbOutcome:
         await self.service.check_input(request, prompt_version)

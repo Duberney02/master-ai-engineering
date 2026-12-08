@@ -9,6 +9,7 @@ candidate references of each component (bounded fragments), never the whole corp
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -45,14 +46,17 @@ class ReferenceSelection(_Strict):
 
 @dataclass(frozen=True)
 class SelectionResult:
-    selection: dict[str, tuple[int, ...]]  # manifest component name -> proposed ids (NOT yet verified)
+    selection: dict[str, tuple[int, ...]]
     summary: str
     unknown_components: tuple[str, ...]
+    duplicate_components: tuple[str, ...]
+    discarded_references: int
+    reference_issues: dict[str, int]
     completions: tuple[Completion, ...]
 
 
 class ReferenceSelector:
-    """Asks the model for ids. It does not verify them: `verify_request` and the assembler do."""
+    """Filtra la salida cruda contra los candidatos. El ensamblado verifica la selección con el ledger."""
 
     def __init__(self, generate: Generator, model: str | None = None) -> None:
         self._generate = generate
@@ -79,7 +83,8 @@ class ReferenceSelector:
         ]
 
     async def select(
-        self, manifest: ComponentManifest, candidates: Mapping[str, Sequence[LedgerEntry]]
+        self, manifest: ComponentManifest, candidates: Mapping[str, Sequence[LedgerEntry]], *,
+        correction_limit: int | None = None,
     ) -> SelectionResult:
         options: dict = {"max_tokens": SELECTION_MAX_TOKENS}
         if self._model:
@@ -89,14 +94,53 @@ class ReferenceSelector:
             self.messages(manifest, candidates),
             ReferenceSelection,
             attempts=SELECTION_ATTEMPTS,
+            correction_limit=correction_limit,
             **options,
         )
         selection: dict[str, tuple[int, ...]] = {}
         unknown: list[str] = []
+        duplicates: list[str] = []
+        allowed = {name: {entry.source_id for entry in entries} for name, entries in candidates.items()}
+        known = set().union(*allowed.values())
+        owners: dict[int, str] = {}
+        issues: Counter[str] = Counter()
+        discarded = 0
         for item in parsed.components:
             planned = manifest.resolve(item.name)
-            if planned is None:
+            name = planned.name if planned else None
+            duplicate = name in selection
+            if name is None:
                 unknown.append(item.name)
-                continue
-            selection[planned.name] = tuple(item.source_ids)
-        return SelectionResult(selection, parsed.summary[:MAX_SUMMARY_CHARS], tuple(unknown), tuple(completions))
+            elif duplicate:
+                duplicates.append(name)
+            associated = allowed.get(name, set()) if name is not None else set()
+            seen: set[int] = set()
+            keep: list[int] = []
+            for source_id in item.source_ids:
+                problems = []
+                if source_id in seen:
+                    problems.append("repeated")
+                seen.add(source_id)
+                if source_id not in known:
+                    problems.append("unknown")
+                elif source_id not in associated:
+                    problems.append("not_associated")
+                if source_id in owners and owners[source_id] != name:
+                    problems.append("already_assigned")
+                if problems:
+                    issues.update(problems)
+                    discarded += 1
+                elif name is not None and not duplicate:
+                    owners[source_id] = name
+                    keep.append(source_id)
+            if name is not None and not duplicate:
+                selection[name] = tuple(keep)
+        return SelectionResult(
+            selection,
+            parsed.summary[:MAX_SUMMARY_CHARS],
+            tuple(unknown),
+            tuple(duplicates),
+            discarded,
+            dict(issues),
+            tuple(completions),
+        )

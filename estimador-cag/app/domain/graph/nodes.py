@@ -18,24 +18,18 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import Any
 
-import logfire
 import structlog
 from langchain_core.runnables import RunnableConfig
 
-from app.config import ModelPrice
 from app.domain.agent_estimate import assemble_from_selection, review_assembled
 from app.domain.budget_search import BudgetReferenceSearcher
 from app.domain.graph.context import CONTEXT_KEY, RunContext
+from app.domain.graph.selection_budget import CORRECTION_LIMIT, SelectionRejected
 from app.domain.graph.state import BudgetMatch, EstimationState, PlannedComponent, RequirementsSummary
-from app.foundation.llm.pricing import token_cost_usd
+from app.foundation.llm import lifecycle
 from app.generation.agentic.estimate_calculator import normalize_name
-from app.generation.agentic.estimation_agent import estimate_tokens
 from app.generation.agentic.estimation_tools import MAX_QUERY_CHARS, ReferenceSearchError, SearchSpec
-from app.generation.agentic.reference_selection import (
-    SELECTION_ATTEMPTS,
-    SELECTION_MAX_TOKENS,
-    ReferenceSelector,
-)
+from app.generation.agentic.reference_selection import ReferenceSelector
 
 logger = structlog.get_logger(__name__)
 
@@ -62,15 +56,11 @@ class GraphDeps:
     """External dependencies, injected once: stateless, shared between executions and never stored in the state."""
 
     searcher: BudgetReferenceSearcher
-    selection_model: str | None = None
     # Technical ceilings inherited from the agent settings (`AGENT_MAX_TOOL_CALLS`, `AGENT_MAX_TOTAL_TOKENS`,
     # `AGENT_MAX_COST_USD`); they bound one execution and are not a spending authorization.
     max_searches: int = 15
     max_total_tokens: int = 200_000
     max_cost_usd: float = 1.0
-    # Configured price of the selection model (`resolve_price`); without it the worst case is unknown and the call is
-    # refused before it is made (fail closed, like the manual agent).
-    selection_price: ModelPrice | None = None
 
 
 def _run(config: RunnableConfig | None) -> RunContext:
@@ -90,12 +80,55 @@ def _span_attributes(state: EstimationState, update: dict) -> dict:
     return attrs
 
 
+def _usage_attributes(name: str, run: RunContext) -> dict:
+    if name == "generate_estimate":
+        usage = run.selection_usage
+        state = (
+            "partial"
+            if usage.observed_calls and usage.unknown_calls
+            else "unknown" if usage.unknown_calls else "known"
+        )
+        result = {
+            "selection_provider": usage.target.provider, "selection_model": usage.target.model,
+            "selection_attempts_sent": usage.calls, "selection_local_hits": usage.local_hits,
+            "selection_input_tokens": usage.input_tokens, "selection_output_tokens": usage.output_tokens,
+            "selection_usage_state": state,
+        }
+        if lifecycle.lookup(usage.target.provider, usage.reported_model) is not None:
+            result["selection_reported_model"] = usage.reported_model
+        if state == "known" and usage.observed_calls:
+            result["selection_cost_usd"] = round(usage.subtotal, 9)
+        if state == "partial":
+            result["selection_cost_observed_usd"] = round(usage.subtotal, 9)
+        return result
+    if name == "validate_and_consolidate" and (judge := run.judge_usage) is not None:
+        if not judge.calls:
+            return {"judge_status": "skipped"}
+        report = run.report.gate_report if run.report is not None else None
+        result = {
+            "judge_status": "executed" if report is not None and report.judge_used else "failed",
+            "judge_model": judge.model,
+            "judge_attempts_sent": judge.sent,
+            "judge_input_tokens": judge.input_tokens,
+            "judge_output_tokens": judge.output_tokens,
+            "judge_usage_state": (
+                "partial" if judge.observed and judge.unknown else "known" if judge.observed else "unknown"
+            ),
+        }
+        if judge.subtotal is not None:
+            result["judge_cost_observed_usd"] = round(judge.subtotal, 9)
+        return result
+    return {}
+
+
 def traced_node(name: str) -> Callable[[Node], Node]:
     """Exactly one explicit span per executed node, with bounded attributes (never content)."""
 
     def decorate(fn: Node) -> Node:
         @wraps(fn)
         async def wrapper(state: EstimationState, config: RunnableConfig) -> dict:
+            import logfire
+
             run = _run(config)
             started = time.monotonic()
             failure: BaseException | None = None
@@ -115,6 +148,7 @@ def traced_node(name: str) -> Callable[[Node], Node]:
                     span.set_attributes(
                         {**_span_attributes(state, update), "duration_ms": int((time.monotonic() - started) * 1000)}
                     )
+                span.set_attributes(_usage_attributes(name, run))
             if failure is not None:
                 raise failure
             return update
@@ -171,6 +205,7 @@ def make_nodes(deps: GraphDeps) -> dict[str, Node]:
             except ReferenceSearchError:
                 raise GraphFailure("retrieval_failed") from None
             run.search_calls += 1
+            run.on_search(run.search_calls)
             run.ledger.register(component.name, run.search_calls, outcome.hits)
             run.searched.append(component.name)
             seen: set[int] = set()
@@ -210,43 +245,23 @@ def make_nodes(deps: GraphDeps) -> dict[str, Node]:
         proposed: dict[str, tuple[int, ...]] = {}
         summary = ""
         if any(candidates.values()):  # no candidates at all: nothing to select, and no call is made
-            selector = ReferenceSelector(run.selection_generate, deps.selection_model)
-            # BEFORE the billable call: worst case of every attempt (heuristic input size + the output ceiling).
-            worst_input = sum(estimate_tokens(m["content"]) for m in selector.messages(manifest, candidates))
-            worst_tokens = SELECTION_ATTEMPTS * (worst_input + SELECTION_MAX_TOKENS)
-            worst_cost = token_cost_usd(
-                deps.selection_price, SELECTION_ATTEMPTS * worst_input, SELECTION_ATTEMPTS * SELECTION_MAX_TOKENS
+            generate = run.selection_usage.guarded(
+                run.selection_generate, max_total_tokens=deps.max_total_tokens, max_cost_usd=deps.max_cost_usd
             )
-            if worst_cost is None:
-                raise GraphFailure("budget_unknown_price")
-            if worst_tokens > deps.max_total_tokens or worst_cost > deps.max_cost_usd:
-                raise GraphFailure("budget_limit_exceeded")
-            result = await selector.select(manifest, candidates)
+            selector = ReferenceSelector(generate, run.selection_usage.target.model)
+            try:
+                result = await selector.select(manifest, candidates, correction_limit=CORRECTION_LIMIT)
+            except SelectionRejected as exc:
+                raise GraphFailure(exc.kind) from None
             proposed, summary = result.selection, result.summary
-            # AFTER it: measured consumption of every attempt; a consumption that cannot be measured is refused.
-            tokens = sum(c.input_tokens + c.output_tokens for c in result.completions)
-            costs = [c.request_cost_usd for c in result.completions]
-            if any(c is None for c in costs):
-                raise GraphFailure("budget_unknown_consumption")
-            if tokens > deps.max_total_tokens or sum(costs) > deps.max_cost_usd:
-                raise GraphFailure("budget_limit_exceeded")
             if result.unknown_components:
                 errors.append(f"selection_unknown_components:{len(result.unknown_components)}")
-        verified: dict[str, list[int]] = {}
-        owners: dict[int, str] = {}
-        discarded = 0
-        for component in manifest.components:
-            allowed = {e.source_id for e in candidates[component.name]}
-            keep: list[int] = []
-            for source_id in proposed.get(component.name, ()):
-                if source_id in keep or source_id not in allowed or source_id in owners:
-                    discarded += 1
-                    continue
-                owners[source_id] = component.name
-                keep.append(source_id)
-            verified[component.name] = keep
-        if discarded:
-            errors.append(f"selection_discarded_references:{discarded}")
+            if result.duplicate_components:
+                errors.append(f"selection_duplicate_components:{len(result.duplicate_components)}")
+            if result.discarded_references:
+                errors.append(f"selection_discarded_references:{result.discarded_references}")
+                errors.extend(f"selection_reference_{kind}:{count}" for kind, count in result.reference_issues.items())
+        verified = {component.name: list(proposed.get(component.name, ())) for component in manifest.components}
         assembled = assemble_from_selection(manifest, ledger, verified, searched=run.searched, narrative=summary)
         run.assembled = assembled
         return {
@@ -272,8 +287,14 @@ def make_nodes(deps: GraphDeps) -> dict[str, Node]:
         if not report.accepted:
             raise GraphFailure("quality_rejected")  # an integrity failure never becomes an apparently valid estimate
         run.report = report
-        degraded = report.estimate.confidence != assembled.estimate.confidence
-        validated = assembled.status == "complete" and not report.abstention and not degraded
+        degraded = report.gate_report is not None and report.gate_report.totals.degraded > 0
+        validated = (
+            assembled.status == "complete"
+            and not report.abstention
+            and not degraded
+            and not assembled.narrative_discrepancies
+            and not any(error.startswith("selection_") for error in state.get("errors", ()))
+        )
         return {
             "estimate": report.estimate.model_dump(mode="json"),
             "status": "validated" if validated else "needs_review",

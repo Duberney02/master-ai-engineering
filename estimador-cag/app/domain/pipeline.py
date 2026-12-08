@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from app.config import Settings
 from app.domain.adaptive_estimation import (
     AdaptiveEstimationConductor,
+    ensure_connected,
     make_adaptive_result_key,
     within_deadline,
 )
@@ -28,7 +29,7 @@ from app.domain.validation import (
 )
 from app.foundation.guardrails.input import InputGuardrails
 from app.foundation.llm import lifecycle
-from app.foundation.llm.runtime_config import effective_settings, provider_for_model
+from app.foundation.llm.runtime_config import effective_settings, provider_for_model, request_settings
 from app.foundation.llm.service import generate_from_prompts
 from app.foundation.llm.wrapper import (
     Completion,
@@ -153,7 +154,14 @@ class EstimationPipeline:
             self._entry_deadline = None
 
         # Los modelos en runtime se resuelven una vez por solicitud: la clave y la caché semántica usan el mismo modelo.
+        if self._adaptive is not None and self.settings.langgraph_orchestration_enabled:
+            resolved = await within_deadline(effective_settings(self.settings), deadline_at)
+            async with request_settings(self.settings, resolved):
+                return await self._run_resolved(request, prompt_version, started, deadline_at, resolved)
         settings = await effective_settings(self.settings)
+        return await self._run_resolved(request, prompt_version, started, deadline_at, settings)
+
+    async def _run_resolved(self, request, prompt_version, started, deadline_at, settings) -> PipelineOutcome:
         if self._adaptive is not None:
             adaptive_outcome = await self._run_adaptive(request, prompt_version, started, deadline_at)
             if adaptive_outcome is not None:
@@ -174,14 +182,14 @@ class EstimationPipeline:
 
         entry = self._valid(await self.semantic_cache.lookup(request, prompt_version, identity), settings, identity)
         if entry is not None:
-            await self.exact_cache.set(key, entry.model_dump(mode="json"))
+            await self.exact_cache.set(key, entry.cache_payload())
             return self._cached(entry, prompt_version, started, "semantic")
 
         outcome = await self._generate_validated(request, prompt_version, started, settings)
         entry = CachedEstimation(
             result=outcome.result, model=outcome.model, provider=outcome.provider, identity=identity
         )
-        await self.exact_cache.set(key, entry.model_dump(mode="json"))
+        await self.exact_cache.set(key, entry.cache_payload())
         if identity == model:
             await self.semantic_cache.store(request, prompt_version, entry)
         else:  # opciones o fallback no históricos: la entrada se guarda bajo la misma identidad con la que se consulta
@@ -206,10 +214,17 @@ class EstimationPipeline:
         if not eligibility.eligible:
             conductor.record_legacy(eligibility.reason)
             return None
-        namespace = await conductor.namespace()
-        key = make_adaptive_result_key(request, prompt_version, namespace)
-        raw = await self.exact_cache.get(key)
-        entry = self._valid(CachedEstimation.parse(raw) if raw is not None else None, self.settings)
+        async with conductor.retrieval_snapshot(deadline_at):
+            return await self._run_adaptive_eligible(request, prompt_version, started, deadline_at)
+
+    async def _run_adaptive_eligible(
+        self, request: EstimationRequest, prompt_version: str, started: float, deadline_at: float | None
+    ) -> PipelineOutcome:
+        conductor = self._adaptive
+        active = self.settings.langgraph_orchestration_enabled
+        namespace, key, entry = await within_deadline(
+            self._read_adaptive_cache(request, prompt_version, active), deadline_at if active else None
+        )
         if entry is not None:
             conductor.record_cache_hit("exact", strategy=entry.strategy)
             return self._cached(entry, prompt_version, started, "exact")
@@ -232,16 +247,34 @@ class EstimationPipeline:
             estimated_cost_usd=run.cost_usd,
             request_cost_usd=run.cost_usd,
         )
-        if run.cacheable:
+        if run.cacheable and (not active or run.provenance is not None):
+            ensure_connected()
             entry = CachedEstimation(
                 result=run.result,
                 model=f"adaptive:{namespace[:16]}",
                 provider=run.provider,
                 strategy=run.strategy,
                 executed_model=run.model,
+                provenance=run.provenance,
             )
-            await self.exact_cache.set(key, entry.model_dump(mode="json"))
+            await self.exact_cache.set(key, entry.cache_payload())
         return outcome
+
+    async def _read_adaptive_cache(self, request, prompt_version, active):
+        namespace = await self._adaptive.namespace()
+        key = make_adaptive_result_key(request, prompt_version, namespace)
+        raw = await self.exact_cache.get(key)
+        entry = CachedEstimation.parse(raw) if raw is not None else None
+        if not active:
+            return namespace, key, self._valid(entry, self.settings)
+        if entry is not None:
+            try:
+                validate_result(entry.result)
+            except ResultValidationError:
+                entry = None
+        if entry is not None and not await self._adaptive.usable_result(entry.strategy, entry.provenance):
+            entry = None
+        return namespace, key, entry
 
     def _valid(
         self, entry: CachedEstimation | None, settings: Settings, identity: str | None = None

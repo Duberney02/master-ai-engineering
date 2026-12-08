@@ -42,6 +42,7 @@ async def generate_structured(
     schema: type[T],
     *,
     attempts: int = 2,
+    correction_limit: int | None = None,
     **options: Any,
 ) -> tuple[T, list[Completion]]:
     """Genera y valida un `schema`; devuelve el objeto y las completions consumidas.
@@ -70,9 +71,13 @@ async def generate_structured(
             last_error = str(exc)
             logger.warning("structured_output_invalid", attempt=attempt, max_attempts=attempts)
             # La corrección va solo en esta llamada: no se arrastra a la conversación original.
+            correction = correction_message(last_error)
+            if correction_limit is not None:
+                space_for_error = max(0, correction_limit - len(correction_message("")))
+                correction = correction_message(last_error[:space_for_error])
             current = [
                 *messages,
                 {"role": "assistant", "content": completion.text[:_PREVIOUS_ANSWER_LIMIT]},
-                {"role": "user", "content": correction_message(last_error)},
+                {"role": "user", "content": correction},
             ]
     raise StructuredOutputError(last_error)

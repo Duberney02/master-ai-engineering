@@ -7,9 +7,11 @@ Las pruebas sustituyen cualquiera de estas fábricas con `app.dependency_overrid
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import lru_cache
+from threading import RLock
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,12 +24,12 @@ from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
 from app.domain.history import EstimationHistory
 from app.domain.pipeline import EstimationPipeline
 from app.domain.session_estimation import SessionEstimationService
-from app.foundation.llm.pricing import resolve_price
 from app.foundation.llm.responses import ResponsesClient
 from app.foundation.llm.runtime_config import RuntimeModelConfig, RuntimeRetrievalConfig, effective_settings
 from app.foundation.llm.service import generate_from_messages, without_provider_storage
 from app.foundation.persistence.checkpoints import CheckpointResources, open_checkpointer
-from app.foundation.persistence.database import SessionLocal, get_session
+from app.foundation.persistence.cleanup import Cleanup, Close
+from app.foundation.persistence.database import SessionLocal, detach_engine_with_mark, get_session
 from app.generation.agentic.complexity_router import ComplexityRouter
 from app.generation.agentic.critic import CriticService
 from app.generation.agentic.estimation_agent import EstimationAgent, StatefulAuthorization
@@ -88,14 +90,19 @@ def build_pseudonymizer(session: AsyncSession):
     )
 
 
-def get_pipeline() -> EstimationPipeline:
+def _request_settings(request: Request | None = None):
+    settings = getattr(request.app.state, "settings", None) if request is not None else None
+    return settings if settings is not None else get_settings()
+
+
+def get_pipeline(request: Request = None) -> EstimationPipeline:
     """Pipeline de estimación (caché, LLM, validación)."""
-    return EstimationPipeline(get_settings(), adaptive=get_adaptive_conductor())
+    return EstimationPipeline(_request_settings(request), adaptive=get_adaptive_conductor(request))
 
 
-def get_session_estimation_service() -> SessionEstimationService:
+def get_session_estimation_service(request: Request = None) -> SessionEstimationService:
     """Servicio de estimación conversacional (memoria, audiencia, metadatos)."""
-    return SessionEstimationService(get_settings(), adaptive=get_adaptive_conductor())
+    return SessionEstimationService(_request_settings(request), adaptive=get_adaptive_conductor(request))
 
 
 def get_actor_critic_boss(
@@ -106,22 +113,51 @@ def get_actor_critic_boss(
 
 
 _history_instances: dict[str | None, EstimationHistory] = {}
+_lifespan_owners: set[object] = set()
+_lifespan_lock = RLock()
 
 
-def get_history() -> EstimationHistory:
+def get_history(request: Request = None) -> EstimationHistory:
     """Una instancia (y su pool) por URL de base de datos."""
-    settings = get_settings()
-    if settings.database_url not in _history_instances:
-        _history_instances[settings.database_url] = EstimationHistory(settings)
-    return _history_instances[settings.database_url]
+    settings = _request_settings(request)
+    with _lifespan_lock:
+        if settings.database_url not in _history_instances:
+            _history_instances[settings.database_url] = EstimationHistory(settings)
+        return _history_instances[settings.database_url]
 
 
 async def close_history() -> None:
     """Libera los pools al apagar la aplicación."""
-    instances = list(_history_instances.values())
-    _history_instances.clear()
+    with _lifespan_lock:
+        instances = tuple(_history_instances.values())
+        _history_instances.clear()
     for history in instances:
         await history.close()
+
+
+def acquire_process_resources() -> object:
+    owner = object()
+    with _lifespan_lock:
+        _lifespan_owners.add(owner)
+    return owner
+
+
+def release_process_resources(owner: object) -> list[tuple[int | None, Close]]:
+    """Cierres de la última salida con la marca de adquisición efectiva de cada pool (`None` si no llegó a crearse)."""
+    with _lifespan_lock:
+        _lifespan_owners.remove(owner)
+        if _lifespan_owners:
+            return []
+        history_instances = tuple(_history_instances.values())
+        _history_instances.clear()
+        engine, engine_acquired = detach_engine_with_mark()
+    callbacks: list[tuple[int | None, Close]] = [
+        (getattr(history, "acquired_at", None), ("history", lambda timeout, history=history: history.close()))
+        for history in history_instances
+    ]
+    if engine is not None:
+        callbacks.append((engine_acquired, ("retrieval_ingestion", lambda timeout: engine.dispose())))
+    return callbacks
 
 
 _session_store: SessionStore | None = None
@@ -287,9 +323,9 @@ def get_budget_reference_searcher(
     return BudgetReferenceSearcher(get_settings(), retriever, runtime_retrieval=runtime_retrieval)
 
 
-def get_complexity_router() -> ComplexityRouter:
+def get_complexity_router(settings=None) -> ComplexityRouter:
     """Router de complejidad (Sesión 12): modelo configurado y el generador con caché, reintentos y costes."""
-    settings = get_settings()
+    settings = settings or get_settings()
     # Con la campaña LangGraph activa, la clasificación también desactiva de forma explícita el almacenamiento remoto.
     generate = (
         without_provider_storage(generate_from_messages)
@@ -299,13 +335,14 @@ def get_complexity_router() -> ComplexityRouter:
     return ComplexityRouter(settings, generate)
 
 
-def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
+def get_adaptive_conductor(request: Request = None) -> AdaptiveEstimationConductor | None:
     """Conductor adaptativo (Sesión 12); `None` con `ADAPTIVE_ESTIMATION_ENABLED` apagado (comportamiento histórico).
 
     La autorización stateful sale SOLO de la configuración del servidor: nunca de la transcripción, del clasificador,
     del agente ni de parámetros de la solicitud. Se construye sin `Depends` para que las rutas que no usan RAG no
     resuelvan dependencias de recuperación con el interruptor apagado."""
-    settings = get_settings()
+    settings = _request_settings(request)
+    runtime_graph = getattr(request.app.state, "graph_runtime", None) if request is not None else None
     if not settings.adaptive_estimation_enabled:
         return None
     retriever = get_chunk_retriever(get_rag_session_factory(), get_rag_embedder(), get_reranker())
@@ -329,8 +366,8 @@ def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
         )
     return AdaptiveEstimationConductor(
         settings,
-        graph_engine=_graph_engine,
-        router=get_complexity_router(),
+        graph_engine=runtime_graph.engine if runtime_graph is not None else None,
+        router=get_complexity_router(settings),
         rag_factory=rag_factory,
         agent_session=agent_session,
         generate=generate_from_messages,
@@ -339,49 +376,39 @@ def get_adaptive_conductor() -> AdaptiveEstimationConductor | None:
     )
 
 
-_graph_engine: LangGraphEstimationEngine | None = None
-_checkpoint_resources: CheckpointResources | None = None
+@dataclass(frozen=True)
+class GraphRuntime:
+    engine: LangGraphEstimationEngine
+    resources: CheckpointResources
 
 
-async def open_graph_resources(settings=None) -> LangGraphEstimationEngine | None:
+async def open_graph_resources(settings=None, *, cleanup: Cleanup | None = None) -> GraphRuntime | None:
     """Recursos de LangGraph (Sesión 13) en el `lifespan`: pool, checkpointer y grafo compilado.
 
     `None` (y ningún recurso) con `LANGGRAPH_ORCHESTRATION_ENABLED` apagado. Un fallo de inicialización cierra el
     pool y se propaga (no se arranca en silencio sin el motor que se pidió)."""
-    global _graph_engine, _checkpoint_resources
     settings = settings or get_settings()
     if not settings.langgraph_orchestration_enabled:
         return None
+    cleanup = cleanup or Cleanup()
     resources = await open_checkpointer(
-        settings.database_url, max_size=settings.langgraph_checkpoint_pool_max_size
+        settings.database_url, max_size=settings.langgraph_checkpoint_pool_max_size, cleanup=cleanup
     )
     try:
         retriever = get_chunk_retriever(get_rag_session_factory(), get_rag_embedder(), get_reranker())
         searcher = BudgetReferenceSearcher(
             settings, retriever, runtime_retrieval=get_runtime_retrieval_config()
         )
-        selection_model = settings.generation_model or settings.effective_model()
         graph = build_graph(resources.saver, GraphDeps(
                 searcher=searcher,
-                selection_model=selection_model,
                 max_searches=settings.agent_max_tool_calls,
                 max_total_tokens=settings.agent_max_total_tokens,
                 max_cost_usd=settings.agent_max_cost_usd,
-                selection_price=resolve_price(settings, selection_model),
             ))
-    except BaseException:
-        await resources.close()
+    except BaseException as exc:
+        await cleanup.run((("checkpoint", resources.close),), exc)
         raise
-    _checkpoint_resources = resources
-    _graph_engine = LangGraphEstimationEngine(graph, selection_model=selection_model)
-    return _graph_engine
-
-
-async def close_graph_resources() -> None:
-    global _graph_engine, _checkpoint_resources
-    resources, _checkpoint_resources, _graph_engine = _checkpoint_resources, None, None
-    if resources is not None:
-        await resources.close()
+    return GraphRuntime(LangGraphEstimationEngine(graph), resources)
 
 
 def get_corpus_expansion_service(

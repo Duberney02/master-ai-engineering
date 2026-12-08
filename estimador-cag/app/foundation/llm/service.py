@@ -54,6 +54,7 @@ from openai import (
 
 from app.config import Settings, get_settings
 from app.domain.schemas.estimation import DEFAULT_NUM_EXAMPLES, Phase, PreprocessingMode
+from app.foundation.llm.attempt import current_attempt
 from app.foundation.llm.runtime_config import effective_settings
 from app.foundation.llm.wrapper import Completion as _Completion
 from app.foundation.llm.wrapper import (
@@ -511,6 +512,8 @@ async def generate_from_messages(
     max_tokens: int | None = None,
     model: str | None = None,
     store: bool | None = None,
+    allow_fallback: bool = True,
+    sdk_retries: int | None = None,
 ) -> _Completion:
     """Como `generate_from_prompts` para una conversación: `messages` empieza por el mensaje `system`
     y sigue con los turnos `user`/`assistant` (el último, del usuario). Misma política de proveedor.
@@ -526,6 +529,8 @@ async def generate_from_messages(
         max_tokens=max_tokens,
         accept=accept,
         store=store,
+        allow_fallback=allow_fallback,
+        sdk_retries=sdk_retries,
     )
 
 
@@ -597,12 +602,16 @@ async def _complete(
     allow_fallback: bool = True,
     accept: Callable[[str], bool] | None = None,
     store: bool | None = None,
+    sdk_retries: int | None = None,
 ) -> _Completion:
     async def call(provider, target_model):
         selected = settings.model_copy(update={"llm_provider": provider})
+        retries = {} if sdk_retries is None else {"sdk_retries": sdk_retries}
         if provider == "openai":
-            return await _call_openai(system_prompt, user_message, selected, target_model, max_tokens, store)
-        return await _call_anthropic(system_prompt, user_message, selected, target_model, max_tokens, thinking_budget)
+            return await _call_openai(system_prompt, user_message, selected, target_model, max_tokens, store, **retries)
+        return await _call_anthropic(
+            system_prompt, user_message, selected, target_model, max_tokens, thinking_budget, **retries
+        )
 
     return await LLMWrapper(settings).complete(
         system_prompt,
@@ -683,21 +692,35 @@ async def _call_openai(
     model: str,
     max_tokens: int | None,
     store: bool | None = None,
+    *,
+    sdk_retries: int | None = None,
 ) -> _Completion:
     client = AsyncOpenAI(
-        api_key=settings.openai_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
+        api_key=settings.openai_api_key, timeout=settings.llm_timeout,
+        max_retries=settings.llm_retries if sdk_retries is None else sdk_retries,
     )
     # `store` explícito, nunca implícito por omisión: el valor por defecto de Chat Completions difiere entre la
     # referencia del proveedor y su guía de migración. `store=False` NO es Zero Data Retention (pueden quedar
     # registros de abuso).
     kwargs = openai_output_options(max_tokens, store)
     request_options = {**openai_request_options(settings), **kwargs}  # exactamente lo que se envía (sin el contenido)
+    messages = [{"role": "system", "content": system_prompt}, *_turns(user_message)]
+    observer = current_attempt.get()
     try:
+        if observer is not None:
+            observer.sending("openai", model)
         response = await client.chat.completions.create(
             model=model,
-            messages=[{"role": "system", "content": system_prompt}, *_turns(user_message)],
+            messages=messages,
             **request_options,
         )
+        if observer is not None and response.usage is not None:
+            usage = response.usage
+            observer.observed(
+                response.model, usage.prompt_tokens, usage.completion_tokens,
+                reasoning=getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None),
+                cached=getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None),
+            )
     except Exception as exc:
         _raise_provider_http_error("OpenAI", exc, _OPENAI_ERRORS)
     finally:
@@ -709,12 +732,14 @@ async def _call_openai(
         raise HTTPException(status_code=502, detail="LLM returned an empty response")
 
     usage = response.usage
+    unmeasured = usage is None and observer is not None
     return _Completion(
         text=text,
         model=response.model,
         finish_reason=_finish_reason(choice.finish_reason),
-        input_tokens=usage.prompt_tokens,
-        output_tokens=usage.completion_tokens,
+        input_tokens=0 if unmeasured else usage.prompt_tokens,
+        output_tokens=0 if unmeasured else usage.completion_tokens,
+        usage_available=not unmeasured,
         sent_payload={"model": model, **request_options},
     )
 
@@ -726,18 +751,30 @@ async def _call_anthropic(
     model: str,
     max_tokens: int | None,
     thinking_budget: int | None = None,
+    *,
+    sdk_retries: int | None = None,
 ) -> _Completion:
     client = AsyncAnthropic(
-        api_key=settings.anthropic_api_key, timeout=settings.llm_timeout, max_retries=settings.llm_retries
+        api_key=settings.anthropic_api_key, timeout=settings.llm_timeout,
+        max_retries=settings.llm_retries if sdk_retries is None else sdk_retries,
     )
     request_options = _anthropic_options(max_tokens, thinking_budget)
+    messages = _turns(user_message)
+    observer = current_attempt.get()
     try:
+        if observer is not None:
+            observer.sending("anthropic", model)
         response = await client.messages.create(
             model=model,
             **request_options,
             system=system_prompt,
-            messages=_turns(user_message),
+            messages=messages,
         )
+        if observer is not None and response.usage is not None:
+            usage = response.usage
+            cached = getattr(usage, "cache_read_input_tokens", None) or 0
+            written = getattr(usage, "cache_creation_input_tokens", None) or 0
+            observer.observed(response.model, usage.input_tokens + cached + written, usage.output_tokens, cached=cached)
     except Exception as exc:
         _raise_provider_http_error("Anthropic", exc, _ANTHROPIC_ERRORS)
     finally:

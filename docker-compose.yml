@@ -34,7 +34,10 @@ services:
       DATABASE_URL: postgresql+asyncpg://estimator:${POSTGRES_PASSWORD:-estimator-dev}@postgres:5432/estimator
       # Sesión 13: `LOGFIRE_TOKEN` y `LOGFIRE_EXPORT_ENABLED` se leen SOLO de `estimador-cag/.env` (env_file): única
       # fuente del secreto. No se declaran aquí porque `environment` tiene precedencia sobre `env_file` y sobrescribiría
-      # el valor del operador con uno vacío. Sin `LOGFIRE_EXPORT_ENABLED=true` nada sale del contenedor.
+      # el valor del operador con uno vacío. Sin `LOGFIRE_EXPORT_ENABLED=true` y un token no vacío nada sale del
+      # contenedor (sin validación nativa ni exportación). Con LangGraph activo, el arranque (`uvicorn app.main:app`,
+      # sin autoinstrumentación) rechaza otras variables `OTEL_*`/`LOGFIRE_*` (salvo selectores `=none`), proxies, CA y
+      # `NETRC` de Requests y archivos de Logfire en sus directorios propios. No añadas aquí esas variables.
     depends_on:
       redis:
         condition: service_healthy

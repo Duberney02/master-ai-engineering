@@ -93,6 +93,51 @@ async def test_ac10_two_executions_are_isolated_in_postgres(resources):
         assert (await cur.fetchone())["n"] == 2
 
 
+class _BarrierSelector(SelectionGenerator):
+    """Retiene cada selección hasta que las dos ejecuciones están dentro de ella a la vez."""
+
+    def __init__(self, barrier: asyncio.Barrier):
+        super().__init__()
+        self.barrier = barrier
+
+    async def __call__(self, messages, accept=None, **options):
+        await asyncio.wait_for(self.barrier.wait(), 5)
+        return await super().__call__(messages, accept, **options)
+
+
+@needs_db
+@pytest.mark.asyncio
+async def test_ac10_two_overlapping_executions_with_barrier_keep_threads_state_usage_ids_and_traces(resources, capfire):
+    import logfire
+
+    h = GraphHarness(checkpointer=resources.saver, selector=_BarrierSelector(asyncio.Barrier(2)))
+
+    async def execute(label: str):
+        with logfire.span("s13-barrier-run", request_id=f"req-{label}"):
+            outcome = await h.conductor.run(f"{label} customer meeting, business backend and others.", project=False)
+        return outcome
+
+    first, second = await asyncio.wait_for(asyncio.gather(execute("First"), execute("Second")), 20)
+    threads = {"req-First": first.agent["thread_id"], "req-Second": second.agent["thread_id"]}
+    assert threads["req-First"] != threads["req-Second"]
+    for label, thread in (("First", threads["req-First"]), ("Second", threads["req-Second"])):
+        values = (await h.graph.aget_state({"configurable": {"thread_id": thread}})).values
+        assert values["transcript"].startswith(label) and values["status"] == "validated"
+        assert len(values["budget_matches"]) == 8
+    for outcome in (first, second):
+        stages = {stage.stage: stage for stage in outcome.usage_by_stage}
+        assert stages["selection"].calls == 1  # cada registro de consumo ve solo su propia selección
+    spans = capfire.exporter.exported_spans_as_dict()
+    roots = {s["context"]["trace_id"]: s["attributes"]["request_id"] for s in spans if s["name"] == "s13-barrier-run"}
+    assert sorted(roots.values()) == ["req-First", "req-Second"]
+    for trace_id, request_id in roots.items():
+        nodes = [s for s in spans if s["context"]["trace_id"] == trace_id and s["name"].startswith("graph.node")]
+        assert nodes and {s["attributes"]["thread_id"] for s in nodes} == {threads[request_id]}
+    async with resources.pool.connection() as conn:
+        cur = await conn.execute("select count(distinct thread_id) as n from checkpoints")
+        assert (await cur.fetchone())["n"] == 2
+
+
 @needs_db
 @pytest.mark.asyncio
 async def test_ac11_pool_is_bounded_and_closes():
@@ -118,7 +163,6 @@ async def test_ac11_nothing_is_created_with_the_switch_off():
     from tests._adaptive import settings
 
     assert await dependencies.open_graph_resources(settings()) is None
-    assert dependencies._graph_engine is None and dependencies._checkpoint_resources is None
 
 
 @needs_db
@@ -128,13 +172,14 @@ async def test_ac11_lifecycle_through_dependencies():
     from tests._graph import GraphHarness as H
 
     cfg = H().cfg.model_copy(update={"database_url": URL})
-    engine = await dependencies.open_graph_resources(cfg)
+    runtime = await dependencies.open_graph_resources(cfg)
+    assert runtime is not None
+    pool = runtime.resources.pool
     try:
-        assert engine is not None and dependencies._checkpoint_resources is not None
-        pool = dependencies._checkpoint_resources.pool
+        assert runtime.engine is not None and not pool.closed
     finally:
-        await dependencies.close_graph_resources()
-    assert pool.closed and dependencies._graph_engine is None
+        await runtime.resources.close()
+    assert pool.closed
     async with await psycopg.AsyncConnection.connect(psycopg_dsn(URL), autocommit=True) as conn:
         await conn.execute(
             "drop table if exists checkpoint_writes, checkpoint_blobs, checkpoints, checkpoint_migrations"

@@ -18,6 +18,7 @@ from app.config import Settings
 from app.domain.pipeline import PipelineOutcome
 from app.domain.schemas import EstimationRequest, EstimationResult
 from app.domain.schemas.history import EXCERPT_CHARS, EstimationDetail, EstimationSummary
+from app.foundation.persistence.cleanup import acquisition_mark
 
 logger = structlog.get_logger(__name__)
 
@@ -123,6 +124,7 @@ class EstimationHistory:
     def __init__(self, settings: Settings, engine: AsyncEngine | None = None):
         self.settings = settings
         self._engine = engine
+        self.acquired_at: int | None = None  # marca de adquisición efectiva del pool propio (orden de cierre)
         self._schema_ready = False
         self._schema_lock = asyncio.Lock()
 
@@ -133,6 +135,7 @@ class EstimationHistory:
     def _sessions(self) -> async_sessionmaker:
         if self._engine is None:
             self._engine = create_async_engine(self.settings.database_url, pool_pre_ping=True)
+            self.acquired_at = acquisition_mark()
         return async_sessionmaker(self._engine, expire_on_commit=False)
 
     async def _ensure_schema(self) -> None:

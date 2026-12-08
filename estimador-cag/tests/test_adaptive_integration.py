@@ -16,8 +16,10 @@ from structlog.testing import capture_logs
 
 from app.dependencies import get_adaptive_conductor, get_history, get_pipeline
 from app.domain.adaptive_estimation import AdaptiveEstimationError, make_adaptive_result_key
+from app.domain.graph import engine as graph_engine
 from app.domain.pipeline import EstimationPipeline
 from app.domain.schemas import EstimationRequest
+from app.domain.schemas.adaptive_cache import GenerationUsage
 from app.domain.schemas.project_estimation import DetailLevel, OutputFormat, ProjectType
 from app.domain.session_estimation import SessionEstimationService
 from app.foundation.llm.wrapper import Completion
@@ -39,7 +41,9 @@ from tests._adaptive import (
     rag_harness,
     settings,
 )
-from tests._grounded import ESTIMATE_KEY, api_client, build_estimator
+from tests._agent_scope import ANALYTICS, BACKEND, MOBILE, SAP
+from tests._graph import GraphHarness, SelectionGenerator
+from tests._grounded import BRIEF, ESTIMATE_KEY, api_client, build_estimator, estimate_payload
 from tests._sse import parse_sse
 
 PROMPT_VERSION = "v3"
@@ -362,6 +366,78 @@ async def test_failed_cancelled_abstained_and_partial_results_are_never_stored_a
     assert exact.sets == [] and semantic.entries == {}
 
 
+_VALID_SELECTION = {BACKEND: [1], SAP: [10], MOBILE: [20], ANALYTICS: [3]}
+_REVIEWABLE = {
+    "narrative": ({"summary": "La cifra inventada es 9999 horas."}, {}),
+    "unknown_component": ({"by_component": {**_VALID_SELECTION, "Componente ajeno": [999]}}, {}),
+    "duplicate_alias_with_missing_id": (
+        {"by_component": {**_VALID_SELECTION, f" {BACKEND.lower()} ": [2, 999]}}, {}
+    ),
+    "missing_id": ({"by_component": {**_VALID_SELECTION, BACKEND: [1, 999]}}, {}),
+    "repeated_id": ({"by_component": {**_VALID_SELECTION, BACKEND: [1, 1]}}, {}),
+    "foreign_id": ({"by_component": {**_VALID_SELECTION, BACKEND: [1, 20]}}, {}),
+    "degraded_gate": ({"by_component": _VALID_SELECTION}, {"hallucination_numeric_tolerance": 0.05}),
+}
+
+
+@pytest.mark.parametrize("case", list(_REVIEWABLE))
+async def test_s13r_reviewable_graph_result_is_not_reused(case):
+    selector_kw, settings_kw = _REVIEWABLE[case]
+    h = GraphHarness(selector=SelectionGenerator(**selector_kw), **settings_kw)
+    pipe, _, exact, _, _ = pipeline(h)
+    legacy = AsyncMock(side_effect=AssertionError("La entrada debe seguir el recorrido adaptativo"))
+    await pipe.run(request(), PROMPT_VERSION)
+    await pipe.run(request(), PROMPT_VERSION)
+    assert exact.sets == []
+    assert len(h.selector.calls) == 2
+    await h.conductor.from_transcript(TRANSCRIPT, "reviewable", legacy=legacy)
+    await h.conductor.from_transcript(TRANSCRIPT, "reviewable", legacy=legacy)
+    assert len(h.selector.calls) == 4
+    assert not h.idempotency._memory
+
+
+@pytest.mark.parametrize("strategy", ["agent", "rag"])
+async def test_s13r_namespace_excludes_old_exact_and_idempotent_results(monkeypatch, strategy):
+    h = GraphHarness()
+    if strategy == "rag":
+        h = rag_harness(cfg=h.cfg, rag_outcomes=[BRIEF, estimate_payload()] * 4)
+    pipe, _, exact, _, _ = pipeline(h)
+    legacy = AsyncMock(side_effect=AssertionError("La entrada debe seguir el recorrido adaptativo"))
+    with monkeypatch.context() as previous:
+        previous.setattr(graph_engine, "ENGINE_VERSION", "s13-v1")
+        await pipe.run(request(), PROMPT_VERSION)
+        await h.conductor.from_transcript(TRANSCRIPT, "replay", legacy=legacy)
+    assert len(exact.store) == len(h.idempotency._memory) == 1
+    old_exact, old_replays = dict(exact.store), dict(h.idempotency._memory)
+    calls = len(h.classifier.calls)
+    assert not (await pipe.run(request(), PROMPT_VERSION)).cached
+    await h.conductor.from_transcript(TRANSCRIPT, "replay", legacy=legacy)
+    assert len(h.classifier.calls) == calls + 2
+    assert (await pipe.run(request(), PROMPT_VERSION)).cached
+    await h.conductor.from_transcript(TRANSCRIPT, "replay", legacy=legacy)
+    assert len(h.classifier.calls) == calls + 2
+    assert all(exact.store[key] == value for key, value in old_exact.items())
+    assert all(h.idempotency._memory[key] == value for key, value in old_replays.items())
+    assert len(exact.store) == len(h.idempotency._memory) == 2
+    # Las entradas nuevas (s13-v2) llevan la procedencia de la estrategia que las produjo.
+    (new_exact,) = (value for key, value in exact.store.items() if key not in old_exact)
+    (new_replay,) = (raw for key, (raw, _) in h.idempotency._memory.items() if key not in old_replays)
+    assert new_exact["provenance"]["strategy"] == strategy
+    assert json.loads(new_replay)["provenance"]["strategy"] == strategy
+    assert graph_engine.ENGINE_VERSION == "s13-v2"
+
+
+async def test_s13r_engine_version_does_not_change_keys_with_the_engine_off(monkeypatch):
+    off = agent_harness()
+    assert off.cfg.langgraph_orchestration_enabled is False
+    current = await off.conductor.namespace()
+    monkeypatch.setattr(graph_engine, "ENGINE_VERSION", "s13-v1")
+    assert await off.conductor.namespace() == current
+    pipe, _, exact, _, _ = pipeline(off)
+    await pipe.run(request(), PROMPT_VERSION)
+    assert exact.sets == [make_adaptive_result_key(request(), PROMPT_VERSION, current)]
+
+
 async def test_guardrails_run_before_the_cache_and_before_any_classification():
     h = agent_harness()
     pipe, guardrails, exact, _, _ = pipeline(h)
@@ -559,6 +635,137 @@ async def test_idempotency_replays_without_a_new_classification_in_its_own_names
     other.idempotency._memory.update(h.idempotency._memory)
     await other.conductor.from_transcript(TRANSCRIPT, "key-1", legacy=_never)
     assert len(other.classifier.calls) == 1  # another configuration does not reuse the stored estimate
+
+
+async def test_cache_origin_can_be_discarded_while_a_current_agent_destination_remains_usable(monkeypatch):
+    """A retired origin is a cache miss when today's selected destination is still valid."""
+    from app.config import ModelPrice
+    from app.domain.graph.selection_budget import SelectionTarget
+    from app.domain.schemas.adaptive_cache import AdaptiveProvenance, GenerationDestination
+    from app.foundation.llm import lifecycle
+
+    h = agent_harness(
+        generation_model="gpt-4o-mini",
+        model_prices={
+            "gpt-5": {"input": 1.25, "cached_input": 0.125, "output": 10.0},
+            "gpt-4o-mini": ModelPrice(input=0.15, output=0.60),
+        },
+    )
+    target = SelectionTarget.resolve(h.conductor._settings)
+    requested = h.conductor._selection_destination(target)
+    origin = AdaptiveProvenance(
+        strategy="agent",
+        requested=requested,
+        effective=GenerationDestination(provider="openai", model="retired-origin", options={"store": False}),
+        reported_model="retired-origin",
+        usage=GenerationUsage(status="unknown", input_tokens=None, output_tokens=None, request_cost_usd=None),
+    )
+    monkeypatch.setattr(lifecycle, "problem", lambda provider, model, modality, options=(): model == "retired-origin")
+    assert await h.conductor.usable_result("agent", origin.model_dump(mode="json")) is False
+
+
+async def test_replay_with_unusable_current_destination_is_rejected_before_any_work(monkeypatch):
+    from app.domain.adaptive_estimation import AdaptiveEstimationError
+    from app.foundation.llm import lifecycle
+
+    h = agent_harness()
+    monkeypatch.setattr(lifecycle, "problem", lambda provider, model, modality, options=(): True)
+    with pytest.raises(AdaptiveEstimationError) as error:
+        await h.conductor.usable_result("agent", {}, replay=True)
+    assert error.value.kind.startswith("graph_")
+    assert h.classifier.calls == [] and h.agent_sessions == 0 and h.agent_runs == []
+
+
+async def test_exact_hit_with_unusable_current_destination_is_rejected_without_running_or_falling_back(monkeypatch):
+    from app.config import ModelPrice
+    from app.domain.graph.selection_budget import SelectionTarget
+    from app.domain.schemas.adaptive_cache import AdaptiveProvenance
+    from app.foundation.llm import lifecycle
+
+    h = agent_harness(
+        langgraph_orchestration_enabled=True,
+        database_url="postgresql+asyncpg://user:pass@localhost/db",
+        adaptive_stateful_data_context="synthetic",
+        adaptive_stateful_authorization_reference="synthetic-owner-authorization",
+        generation_model="gpt-4o-mini",
+        model_prices={
+            "gpt-5": {"input": 1.25, "cached_input": 0.125, "output": 10.0},
+            "gpt-4o-mini": ModelPrice(input=0.15, output=0.60),
+        },
+    )
+    pipe, _, exact, semantic, cag = pipeline(h)
+    target = SelectionTarget.resolve(h.cfg)
+    destination = h.conductor._selection_destination(target)
+    origin = AdaptiveProvenance(
+        strategy="agent", requested=destination, effective=destination, reported_model=destination.model,
+        usage=GenerationUsage(status="unknown", input_tokens=None, output_tokens=None, request_cost_usd=None),
+    )
+    namespace = await h.conductor.namespace()
+    key = make_adaptive_result_key(request(), PROMPT_VERSION, namespace)
+    await exact.set(key, CachedEstimation(
+        result=json_result(), model=f"adaptive:{namespace[:16]}", provider="openai", strategy="agent",
+        executed_model=destination.model, provenance=origin,
+    ).cache_payload())
+    writes_before = len(exact.sets)
+    monkeypatch.setattr(lifecycle, "problem", lambda provider, model, modality, options=(): True)
+
+    with pytest.raises(AdaptiveEstimationError):
+        await pipe.run(request(), PROMPT_VERSION)
+    assert exact.order == ["exact"] and len(exact.sets) == writes_before
+    assert semantic.lookups == [] and h.classifier.calls == [] and h.agent_sessions == 0 and cag.calls == 0
+
+
+async def test_rag_cache_validity_does_not_depend_on_an_unused_langgraph_selection_target(monkeypatch):
+    from app.domain.schemas.adaptive_cache import AdaptiveProvenance, GenerationDestination
+    from app.foundation.llm import lifecycle
+
+    h = agent_harness()
+    destination = GenerationDestination(provider="openai", model="rag-current", options={})
+    origin = AdaptiveProvenance(
+        strategy="rag", requested=destination, effective=destination, reported_model="rag-current",
+        usage=GenerationUsage(status="unknown", input_tokens=None, output_tokens=None, request_cost_usd=None),
+    )
+    monkeypatch.setattr(h.conductor, "_rag_targets", lambda settings: [destination])
+    monkeypatch.setattr(lifecycle, "problem", lambda provider, model, modality, options=(): model != "rag-current")
+    assert await h.conductor.usable_result("rag", origin.model_dump(mode="json")) is True
+
+
+async def test_interpretable_replay_with_incomplete_provenance_is_rejected_without_rewrite():
+    from app.config import ModelPrice
+    from app.generation.rag.schemas import Estimate
+
+    h = agent_harness(
+        langgraph_orchestration_enabled=True,
+        database_url="postgresql+asyncpg://user:pass@localhost/db",
+        adaptive_stateful_data_context="synthetic",
+        adaptive_stateful_authorization_reference="synthetic-owner-authorization",
+        generation_model="gpt-4o-mini",
+        model_prices={
+            "gpt-5": {"input": 1.25, "cached_input": 0.125, "output": 10.0},
+            "gpt-4o-mini": ModelPrice(input=0.15, output=0.60),
+        },
+    )
+    namespace = await h.conductor.namespace()
+    key = f"adaptive:{namespace[:24]}:incomplete"
+    await h.idempotency.set_adaptive(
+        key, Estimate(confidence="medium", reasoning="synthetic"), {"strategy": "agent"}
+    )
+    before = h.idempotency._memory[key]
+    with pytest.raises(AdaptiveEstimationError) as error:
+        await h.conductor.from_transcript(TRANSCRIPT, "incomplete", legacy=_never)
+    assert error.value.kind == "adaptive_replay_unusable"
+    assert h.classifier.calls == [] and h.agent_sessions == 0 and h.agent_runs == []
+    assert h.idempotency._memory[key] == before
+
+
+async def test_corrupt_idempotency_entry_is_treated_as_absence_and_recomputed():
+    h = agent_harness()
+    namespace = await h.conductor.namespace()
+    key = f"adaptive:{namespace[:24]}:corrupt"
+    await h.idempotency._set_raw(key, "{not-json")
+    result = await h.conductor.from_transcript(TRANSCRIPT, "corrupt", legacy=_never)
+    assert result.confidence == "medium"
+    assert len(h.classifier.calls) == 1 and h.agent_sessions == 1
 
 
 async def test_a_historical_idempotent_estimate_is_not_served_as_adaptive():
@@ -979,6 +1186,167 @@ async def test_cancellation_during_compression_stops_it_and_triggers_no_later_ca
     assert len(h.classifier.calls) == classifier_calls and h.agent_sessions == agent_sessions  # nothing restarted
 
 
+async def test_cancellation_during_compression_exposes_the_logical_turn_commit_consistently():
+    """record_turn is the in-memory boundary; SQL history is written only after estimate returns to the route."""
+    from app.generation.conversation.compression import CompressionReport
+
+    entered = asyncio.Event()
+
+    class DrainThenWait:
+        async def apply(self, history):
+            retired = history.drain_retired()
+            entered.set()
+            await asyncio.Event().wait()
+            return CompressionReport(retired=len(retired))
+
+    h = agent_harness()
+    service = _service_with(h, DrainThenWait())
+    session = new_session()
+    session.history.max_turns = 1
+    session.history.add_turn("old user", "old assistant")
+    session.turns_total = 1
+    original_metadata = session.metadata
+    task = asyncio.create_task(service.estimate(session, request(), "v4", None))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert session.turns_total == 2
+    assert len(session.history) == 1
+    user, assistant = session.history.turns[0]
+    assert user != "old user" and json.loads(assistant)["confidence_pct"] == 70
+    assert session.history.drain_retired() == []  # compression owned and drained the retired pair before cancellation
+    assert session.history.summary == "" and session.history.anchors == []
+    assert session.last_turn is None  # observation is emitted only after compression completes
+    assert session.metadata is not original_metadata
+
+
+async def test_session_route_does_not_start_sql_history_after_disconnect_during_post_commit_compression():
+    from fastapi import HTTPException
+
+    from app.api.sessions import estimate_in_session
+    from app.generation.conversation.compression import CompressionReport
+    from app.generation.conversation.sessions import SessionStore
+
+    entered, disconnected = asyncio.Event(), asyncio.Event()
+
+    class DrainThenWait:
+        async def apply(self, history):
+            history.drain_retired()
+            entered.set()
+            await asyncio.Event().wait()
+            return CompressionReport()
+
+    class Connection:
+        async def receive(self):
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+    h = agent_harness()
+    service = _service_with(h, DrainThenWait())
+    store = SessionStore()
+    session = store.create()
+    session.history.max_turns = 1
+    session.history.add_turn("previous user", "previous assistant")
+    session.turns_total = 1
+    history = type("History", (), {"save": AsyncMock()})()
+    current = request()
+    task = asyncio.create_task(
+        estimate_in_session(
+            session.session_id,
+            Connection(),
+            transcript=current.description,
+            attachments=[],
+            project_type=current.project_type,
+            detail_level=current.detail_level,
+            output_format=current.output_format,
+            reference_projects=None,
+            prompt_version="v4",
+            tier=None,
+            store=store,
+            service=service,
+            history=history,
+        )
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    disconnected.set()
+    with pytest.raises(HTTPException) as error:
+        await task
+    assert error.value.status_code == 499
+    assert session.turns_total == 2 and len(session.history) == 1
+    assert session.history.turns[0][0] != "previous user" and session.last_turn is None
+    history.save.assert_not_awaited()
+
+
+async def test_checkpoint_failure_after_selection_keeps_usage_and_writes_no_business_caches(capsys):
+    """AC17/G01 (H6): el mismo fallo de checkpoint posterior a la selección por la ruta REST con historial. Error saneado,
+    ninguna escritura de negocio (caché exacta, semántica, idempotencia ni fila SQL) y un único terminal con el consumo
+    observado en el logger de producción (JSON por stderr), no solo en la captura de structlog."""
+    import logging
+
+    import httpx
+    import psycopg
+    import structlog
+    from langgraph.checkpoint.memory import InMemorySaver
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from app.domain.history import EstimationHistory
+    from app.logging_config import configure_logging
+
+    class FailAfterSelection(InMemorySaver):
+        failed_after_selection = False
+
+        async def aput(self, config, checkpoint, metadata, new_versions):
+            values = checkpoint.get("channel_values", {})
+            if values.get("selection"):
+                self.failed_after_selection = True
+                raise psycopg.OperationalError("synthetic checkpoint write failure password=CANARIO-H6")
+            return await super().aput(config, checkpoint, metadata, new_versions)
+
+    h = GraphHarness(checkpointer=FailAfterSelection())
+    pipe, _, exact, semantic, _ = pipeline(h)
+    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    history = EstimationHistory(h.cfg, engine=engine)
+    await history._ensure_schema()  # tabla creada: «ninguna fila» es un estado SQL observable, no una tabla ausente
+    saves = AsyncMock(wraps=history.save)
+    history.save = saves
+    root = logging.getLogger()
+    handlers, level, config = root.handlers[:], root.level, structlog.get_config().copy()
+    app.dependency_overrides.update({get_pipeline: lambda: pipe, get_history: lambda: history})
+    try:
+        configure_logging("production", "INFO")
+        capsys.readouterr()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/v1/estimate", json=PAYLOAD)
+        output = capsys.readouterr()
+        events = [json.loads(line) for line in output.err.splitlines() if line.startswith("{")]
+        async with engine.connect() as connection:
+            rows = (await connection.execute(text("select count(*) from estimations"))).scalar_one()
+    finally:
+        app.dependency_overrides.clear()
+        for handler in root.handlers[:]:
+            if handler not in handlers:
+                handler.close()
+        root.handlers, _ = handlers, root.setLevel(level)
+        structlog.configure(**config)
+        await engine.dispose()
+
+    assert response.status_code == 502 and response.json() == {"detail": "Adaptive estimation failed"}
+    assert h.saver.failed_after_selection
+    assert not exact.store and not exact.sets and not semantic.entries and not h.idempotency._memory
+    saves.assert_not_awaited()
+    assert rows == 0
+    terminal = [event for event in events if event["event"].startswith("estimate_strategy_")]
+    assert [event["event"] for event in terminal] == ["estimate_strategy_failed"], events
+    selection = terminal[0]["usage_by_stage"]["selection"]
+    assert selection["calls"] == 1 and selection["input_tokens"] > 0 and selection["output_tokens"] > 0
+    leaked = response.text + output.out + output.err
+    assert "synthetic checkpoint" not in leaked and "CANARIO-H6" not in leaked and TRANSCRIPT[:40] not in leaked
+
+
 async def test_a_subclass_that_overrides_check_input_with_the_original_signature_keeps_working():
     """The integration fixture of the Go suite counts POSTs in an override with the historical signature: the deadline
     machinery must not change that contract (found by the Go<->Python integration harness in phase 10A)."""
@@ -1005,3 +1373,507 @@ async def test_a_subclass_that_overrides_check_input_with_the_original_signature
     )
     await legacy.run(request(), PROMPT_VERSION)
     assert calls == [PROMPT_VERSION, PROMPT_VERSION]
+
+
+# --- Bloque 4 (S13 remediation) · snapshot y procedencia con el motor activo, reloj fijado y Redis simulado --------------
+
+from datetime import date as _date  # noqa: E402
+
+TODAY = _date(2026, 12, 8)
+RETIRED = _date(2027, 1, 14)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from app.foundation.llm import lifecycle
+
+    monkeypatch.setattr(lifecycle, "utc_today", lambda: TODAY)
+    return monkeypatch
+
+
+def _set_today(monkeypatch, day):
+    from app.foundation.llm import lifecycle
+
+    monkeypatch.setattr(lifecycle, "utc_today", lambda: day)
+
+
+def _overrides(monkeypatch, *script):
+    """Lecturas del almacén de overrides; la n-ésima devuelve el n-ésimo valor (el último se repite)."""
+    from app.foundation.llm.runtime_config import RuntimeModelConfig
+
+    reads: list[int] = []
+
+    async def read(self):
+        reads.append(1)
+        return dict(script[min(len(reads), len(script)) - 1])
+
+    monkeypatch.setattr(RuntimeModelConfig, "overrides", read)
+    return reads
+
+
+def _graph(**kw) -> GraphHarness:
+    from app.config import ModelPrice
+
+    prices = {"gpt-4o-mini": ModelPrice(input=0.15, output=0.60), "gpt-4o": ModelPrice(input=0.15, output=0.60)}
+    return GraphHarness(**{"model_prices": prices, **kw})
+
+
+async def _blocked(*args, **kwargs):
+    await asyncio.Event().wait()
+
+
+# 4.1 · una resolución de configuración por solicitud --------------------------------------------------------------------
+
+
+async def test_s13r_pipeline_resolves_the_configuration_once_with_miss_and_with_hit(clock):
+    reads = _overrides(clock, {})
+    h = _graph()
+    pipe, _, exact, _, _ = pipeline(h)
+    first = await pipe.run(request(), PROMPT_VERSION)
+    assert first.cache_source == "none" and len(reads) == 1
+    second = await pipe.run(request(), PROMPT_VERSION)
+    assert second.cache_source == "exact" and len(reads) == 2
+
+
+async def test_s13r_from_transcript_resolves_the_configuration_once_with_miss_and_with_hit(clock):
+    reads = _overrides(clock, {})
+    h = _graph()
+    await h.conductor.from_transcript(TRANSCRIPT, "k1", legacy=_never)
+    assert len(reads) == 1 and len(h.classifier.calls) == 1
+    await h.conductor.from_transcript(TRANSCRIPT, "k1", legacy=_never)
+    assert len(reads) == 2 and len(h.classifier.calls) == 1  # replay: una sola resolución, sin clasificar
+
+
+async def test_s13r_session_turn_resolves_the_configuration_once(clock):
+    reads = _overrides(clock, {})
+    h = _graph()
+    service, _ = session_service(h)
+    await service.estimate(new_session(), request(), "v4", None)
+    assert len(reads) == 1
+
+
+async def test_s13r_override_change_between_two_requests_applies_to_the_next_one(clock):
+    _overrides(clock, {"primary_model": "gpt-4o-mini"}, {"primary_model": "gpt-4o"})
+    h = _graph(llm_model="gpt-4.1")
+    pipe, _, exact, _, _ = pipeline(h)
+    first = await pipe.run(request(), PROMPT_VERSION)
+    assert first.model == "gpt-4o-mini" and h.selector.options[-1].get("model") in (None, "gpt-4o-mini")
+    with pytest.raises(AdaptiveEstimationError) as error:  # gpt-4o tiene tarifa, no base documentada
+        await pipe.run(request(), PROMPT_VERSION)
+    assert error.value.kind == "graph_budget_unknown_bound"
+    assert len(set(exact.sets)) == 1  # namespaces distintos: la segunda no ve la entrada de la primera
+    assert len(h.classifier.calls) == 2 and len(h.selector.calls) == 1
+
+
+# 4.1 · Redis bloqueado dentro del plazo ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["without_entry", "with_entry"])
+@pytest.mark.parametrize("blocked", ["overrides", "namespace", "exact"])
+async def test_s13r_blocked_redis_reads_in_the_pipeline_are_a_controlled_timeout(clock, blocked, seeded):
+    from app.foundation.llm.runtime_config import RuntimeModelConfig
+    from app.generation.rag.estimator import GroundedEstimator
+
+    h = _graph(adaptive_request_deadline_seconds=0.5, agent_max_seconds=0.4, agent_call_timeout_seconds=0.2)
+    pipe, _, exact, _, cag = pipeline(h)
+    if seeded:
+        await pipe.run(request(), PROMPT_VERSION)
+    calls = len(h.classifier.calls)
+    target = {"overrides": (RuntimeModelConfig, "overrides"), "namespace": (GroundedEstimator, "retrieval_toggles"),
+              "exact": (exact, "get")}[blocked]
+    clock.setattr(*target, _blocked)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(AdaptiveEstimationError) as error:
+        await asyncio.wait_for(pipe.run(request(), PROMPT_VERSION), 3)
+    assert error.value.kind == "timeout" and loop.time() - started < 1.5
+    assert len(h.classifier.calls) == calls and cag.calls == 0
+
+
+@pytest.mark.parametrize("seeded", [False, True], ids=["without_entry", "with_entry"])
+@pytest.mark.parametrize("blocked", ["overrides", "namespace", "idempotency"])
+async def test_s13r_blocked_redis_reads_in_from_transcript_are_a_controlled_timeout(clock, blocked, seeded):
+    from app.foundation.llm.runtime_config import RuntimeModelConfig
+    from app.generation.rag.estimator import GroundedEstimator
+
+    h = _graph(adaptive_request_deadline_seconds=0.5, agent_max_seconds=0.4, agent_call_timeout_seconds=0.2)
+    if seeded:
+        await h.conductor.from_transcript(TRANSCRIPT, "k", legacy=_never)
+    calls = len(h.classifier.calls)
+    target = {"overrides": (RuntimeModelConfig, "overrides"), "namespace": (GroundedEstimator, "retrieval_toggles"),
+              "idempotency": (h.idempotency, "get_adaptive")}[blocked]
+    clock.setattr(*target, _blocked)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(AdaptiveEstimationError) as error:
+        await asyncio.wait_for(h.conductor.from_transcript(TRANSCRIPT, "k", legacy=_never), 3)
+    assert error.value.kind == "timeout" and loop.time() - started < 1.5
+    assert len(h.classifier.calls) == calls
+
+
+# 4.1 · replay y caché exacta con reloj fijado ---------------------------------------------------------------------------
+
+
+async def test_s13r_replay_after_retirement_with_the_same_key_and_namespace_is_refused_without_effects(clock):
+    from app.domain.adaptive_estimation import GENERIC_DETAIL
+
+    h = _graph()
+    await h.conductor.from_transcript(TRANSCRIPT, "same-key", legacy=_never)
+    namespace, stored = await h.conductor.namespace(), dict(h.idempotency._memory)
+    _set_today(clock, RETIRED)
+    with pytest.raises(AdaptiveEstimationError) as error:
+        await h.conductor.from_transcript(TRANSCRIPT, "same-key", legacy=_never)
+    assert error.value.kind == "graph_selection_target_unusable" and error.value.detail == GENERIC_DETAIL
+    assert await h.conductor.namespace() == namespace and h.idempotency._memory == stored  # sin reescritura
+    assert len(h.classifier.calls) == 1 and len(h.selector.calls) == 1 and h.rag_generator.calls == []
+
+
+def _origin(h, **changes):
+    from app.domain.graph.selection_budget import SelectionTarget
+    from app.domain.schemas.adaptive_cache import AdaptiveProvenance
+
+    destination = h.conductor._selection_destination(SelectionTarget.resolve(h.cfg))
+    base = {
+        "strategy": "agent", "requested": destination, "effective": destination, "reported_model": destination.model,
+        "usage": GenerationUsage(status="measured", input_tokens=300, output_tokens=80, request_cost_usd=0.001),
+    }
+    return AdaptiveProvenance(**{**base, **changes})
+
+
+async def _seed_exact(h, exact, provenance, strategy="agent", model="gpt-4o-mini"):
+    namespace = await h.conductor.namespace()
+    key = make_adaptive_result_key(request(), PROMPT_VERSION, namespace)
+    await exact.set(key, CachedEstimation(
+        result=json_result(), model=f"adaptive:{namespace[:16]}", provider="openai", strategy=strategy,
+        executed_model=model, provenance=provenance,
+    ).cache_payload())
+    return key, namespace
+
+
+@pytest.mark.parametrize("case", ["retired_origin", "incompatible_origin", "incomplete_origin"])
+async def test_s13r_unusable_origin_with_a_current_destination_falls_back_to_the_checked_flow(clock, case):
+    from app.domain.schemas.adaptive_cache import GenerationDestination
+
+    h = _graph()
+    pipe, _, exact, _, cag = pipeline(h)
+    provenance = {
+        "retired_origin": lambda: _origin(h, reported_model="gpt-4o-2024-05-13"),
+        "incompatible_origin": lambda: _origin(h, effective=GenerationDestination(
+            provider="openai", model="gpt-4o-mini", options={"store": True})),
+        "incomplete_origin": lambda: None,
+    }[case]()
+    key, namespace = await _seed_exact(h, exact, provenance)
+    outcome = await pipe.run(request(), PROMPT_VERSION)
+    assert outcome.cache_source == "none" and len(h.classifier.calls) == 1 and len(h.selector.calls) == 1
+    assert cag.calls == 0 and await h.conductor.namespace() == namespace
+    from app.domain.schemas.adaptive_cache import AdaptiveProvenance
+
+    stored = AdaptiveProvenance.model_validate(CachedEstimation.parse(exact.store[key]).provenance)
+    assert stored.requested.model == "gpt-4o-mini"
+    assert stored == _origin(h, reported_model=stored.reported_model)
+
+
+async def test_s13r_retired_current_langgraph_destination_refuses_the_exact_hit_by_clock(clock):
+    h = _graph()
+    pipe, _, exact, semantic, cag = pipeline(h)
+    key, _ = await _seed_exact(h, exact, _origin(h))
+    writes = len(exact.sets)
+    _set_today(clock, RETIRED)
+    with pytest.raises(AdaptiveEstimationError) as error:
+        await pipe.run(request(), PROMPT_VERSION)
+    assert error.value.kind == "graph_selection_target_unusable"
+    assert len(exact.sets) == writes and h.classifier.calls == [] and h.selector.calls == []
+    assert semantic.lookups == [] and cag.calls == 0
+
+
+def _rag_origin(h, *, effective_index=1, reported=None):
+    from app.domain.schemas.adaptive_cache import AdaptiveProvenance
+    from app.foundation.llm.runtime_config import request_settings  # noqa: F401  (documenta el snapshot)
+
+    destinations = h.conductor._rag_targets(h.cfg)
+    effective = destinations[effective_index]
+    return AdaptiveProvenance(
+        strategy="rag", requested=destinations[0], effective=effective, reported_model=reported or effective.model,
+        usage=GenerationUsage(status="unknown", input_tokens=None, output_tokens=None, request_cost_usd=None),
+    )
+
+
+@pytest.mark.parametrize("today, send_temperature, served", [
+    (_date(2026, 12, 11), False, False),  # primario retirado; el fallback que respondió sigue vigente
+    (TODAY, True, False),                 # primario vigente con una opción incompatible (temperatura en GPT-5)
+    (TODAY, False, True),                 # primario vigente y compatible: el acierto RAG se sirve
+], ids=["retired_primary", "incompatible_options", "usable"])
+async def test_s13r_rag_exact_hit_depends_on_its_current_destination_and_options(clock, today, send_temperature, served):
+    h = _graph(llm_model="gpt-5", fallback_provider="openai", fallback_model="gpt-4o-mini",
+               llm_send_temperature=send_temperature)
+    pipe, _, exact, _, cag = pipeline(h)
+    key, _ = await _seed_exact(h, exact, _rag_origin(h), strategy="rag", model="gpt-4o-mini")
+    writes = len(exact.sets)
+    _set_today(clock, today)
+    if served:
+        outcome = await pipe.run(request(), PROMPT_VERSION)
+        assert outcome.cache_source == "exact"
+    else:
+        with pytest.raises(AdaptiveEstimationError) as error:
+            await pipe.run(request(), PROMPT_VERSION)
+        assert error.value.kind == "rag_generation_target_unusable"
+    assert len(exact.sets) == writes and h.classifier.calls == [] and h.selector.calls == [] and cag.calls == 0
+    assert h.rag_generator.calls == []
+
+
+@pytest.mark.parametrize("case", ["fallback_incompatible_options", "fallback_retired_snapshot", "foreign_fallback"])
+async def test_s13r_seeded_rag_fallbacks_and_reported_snapshots_are_absence_without_changing_the_namespace(clock, case):
+    from app.domain.schemas.adaptive_cache import GenerationDestination
+
+    h = _graph(fallback_provider="openai", fallback_model="gpt-4o", llm_send_temperature=False)
+    pipe, _, exact, _, cag = pipeline(h)
+    origin = _rag_origin(h)
+    origin = {
+        "fallback_incompatible_options": lambda: origin.model_copy(update={"effective": GenerationDestination(
+            provider="openai", model="gpt-4o", options={**origin.effective.options, "store": True})}),
+        "fallback_retired_snapshot": lambda: origin.model_copy(update={"reported_model": "gpt-4o-2024-05-13"}),
+        "foreign_fallback": lambda: origin.model_copy(update={"effective": GenerationDestination(
+            provider="openai", model="gpt-4.1", options=origin.effective.options)}),
+    }[case]()
+    namespace_before = await h.conductor.namespace()
+    key, namespace = await _seed_exact(h, exact, origin, strategy="rag", model=origin.effective.model)
+    assert await h.conductor.usable_result("rag", origin.model_dump(mode="json")) is False
+    assert await h.conductor.namespace() == namespace == namespace_before
+    outcome = await pipe.run(request(), PROMPT_VERSION)  # ausencia: vuelve al flujo, sin servir el acierto
+    assert outcome.cache_source == "none" and len(h.classifier.calls) == 1 and cag.calls == 0
+
+
+async def test_s13r_valid_hits_are_served_and_rag_does_not_depend_on_an_unused_selection_target(clock):
+    h = _graph(model_prices={})  # sin tarifa de la selección: el destino LangGraph no es utilizable
+    pipe, _, exact, _, cag = pipeline(h)
+    await _seed_exact(h, exact, _rag_origin(h, effective_index=0), strategy="rag")
+    outcome = await pipe.run(request(), PROMPT_VERSION)
+    assert outcome.cache_source == "exact" and h.classifier.calls == [] and cag.calls == 0
+    agent = _graph()
+    pipe, _, exact, _, _ = pipeline(agent)
+    await _seed_exact(agent, exact, _origin(agent))
+    assert (await pipe.run(request(), PROMPT_VERSION)).cache_source == "exact"
+
+
+async def test_s13r_rag_request_is_not_refused_when_the_selection_target_is_unusable(clock):
+    from tests._grounded import ScriptedGenerator
+
+    h = _graph(model_prices={}, classifier=ClassifierGenerator(SIMPLE_CLASSIFICATION))
+    h.rag_generator = ScriptedGenerator(BRIEF, estimate_payload())
+    pipe, _, exact, _, cag = pipeline(h)
+    outcome = await pipe.run(request(), PROMPT_VERSION)
+    assert outcome.cache_source == "none" and cag.calls == 0 and h.selector.calls == []
+    assert len(h.classifier.calls) == 1
+
+
+@pytest.mark.parametrize("strategy", ["agent", "rag"])
+async def test_s13r_r2_concurrent_retrieval_overrides_apply_to_the_next_request(clock, strategy):
+    from app.domain.budget_search import BudgetReferenceSearcher
+    from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
+    from app.foundation.llm.runtime_config import RuntimeRetrievalConfig
+    from app.generation.rag.estimator import GroundedEstimator
+    from tests._grounded import FakeRetriever, ScriptedGenerator, make_chunk
+
+    h = _graph(classifier=ClassifierGenerator(SIMPLE_CLASSIFICATION) if strategy == "rag" else None)
+    h.rag_generator = ScriptedGenerator(BRIEF, estimate_payload(), BRIEF, estimate_payload())
+    retriever = FakeRetriever([make_chunk(i, collection="budget") for i in (1, 2, 3)])
+    runtime = RuntimeRetrievalConfig(h.cfg)
+    overrides = {"search_mode": "vector", "rerank": False, "hallucination_numeric_tolerance": 0.1,
+                 "augmentation_enabled": False, "hallucination_gate_enabled": False}
+    reads = []
+
+    async def read(config):
+        reads.append(dict(overrides))
+        return reads[-1]
+
+    clock.setattr(RuntimeRetrievalConfig, "overrides", read)
+    h.conductor._rag_factory = lambda generate: GroundedEstimator(
+        h.cfg, retriever, h.idempotency, generate=generate, runtime_retrieval=runtime
+    )
+    searcher = BudgetReferenceSearcher(h.cfg, retriever, runtime_retrieval=runtime)
+    engine = LangGraphEstimationEngine(build_graph(h.saver, GraphDeps(searcher=searcher)))
+    h.conductor._graph_engine = engine
+    graph_run, assemble = engine.run, GroundedEstimator.assemble
+    quality = []
+
+    async def capture_quality(*args, **kwargs):
+        quality.append(kwargs["quality"].tolerance)
+        return await graph_run(*args, **kwargs)
+
+    def capture_augmentation(estimator, *args, **kwargs):
+        quality.append(kwargs["toggles"].augmentation_enabled)
+        return assemble(estimator, *args, **kwargs)
+
+    clock.setattr(engine, "run", capture_quality)
+    clock.setattr(GroundedEstimator, "assemble", capture_augmentation)
+    pipe, _, exact, _, _ = pipeline(h)
+    keys = []
+    entered, resume = asyncio.Event(), asyncio.Event()
+    lookup = exact.get
+
+    async def cache_lookup(key):
+        keys.append(key)
+        if len(keys) == 1:
+            entered.set()
+            await resume.wait()
+        return await lookup(key)
+
+    clock.setattr(exact, "get", cache_lookup)
+    first = asyncio.create_task(pipe.run(request(), PROMPT_VERSION))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        overrides.update(search_mode="hybrid", rerank=True, hallucination_numeric_tolerance=0.3,
+                         augmentation_enabled=True)
+        await pipe.run(request(), PROMPT_VERSION)
+    finally:
+        resume.set()
+        await first
+
+    assert keys[0] != keys[1]
+    searches = [(call["search_mode"], call["rerank"]) for call in retriever.calls]
+    searches_per_request = 1 if strategy == "rag" else len(searches) // 2
+    assert searches_per_request > 0
+    assert searches == ([("hybrid", True)] * searches_per_request + [("vector", False)] * searches_per_request)
+    assert quality == ([True, False] if strategy == "rag" else [0.3, 0.1])
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize("layer", ["exact", "idempotency"])
+async def test_s13r_r2_provenance_without_usage_obeys_the_cache_table(clock, layer):
+    from app.domain.adaptive_estimation import GENERIC_DETAIL
+
+    h = _graph()
+    pipe, _, exact, _, _ = pipeline(h)
+    origin = _origin(h).model_dump(mode="json", exclude={"usage"})
+    if layer == "exact":
+        key, _ = await _seed_exact(h, exact, origin)
+        assert (await pipe.run(request(), PROMPT_VERSION)).cache_source == "none"
+        assert len(h.classifier.calls) == len(h.selector.calls) == 1
+        assert exact.store[key]["provenance"]["usage"]["status"] == "measured"
+    else:
+        from app.generation.rag.schemas import Estimate
+
+        key = f"adaptive:{(await h.conductor.namespace())[:24]}:r2"
+        await h.idempotency.set_adaptive(key, Estimate(confidence="medium", reasoning="Sintético"), origin)
+        before = dict(h.idempotency._memory)
+        with pytest.raises(AdaptiveEstimationError) as error:
+            await h.conductor.from_transcript(TRANSCRIPT, "r2", legacy=_never)
+        assert error.value.kind == "adaptive_replay_unusable" and error.value.detail == GENERIC_DETAIL
+        assert h.classifier.calls == h.selector.calls == []
+        assert h.idempotency._memory == before
+
+
+@pytest.mark.parametrize("strategy,status", [("agent", "measured"), ("rag", "measured"), ("rag", "unknown"),
+                                             ("rag", "local_cache")])
+async def test_s13r_r2_persists_final_generation_usage_in_both_stores(clock, strategy, status):
+    from tests._grounded import ScriptedGenerator
+
+    fallback = strategy == "rag" and status == "measured"
+    settings = {"fallback_provider": "openai", "fallback_model": "gpt-4o"} if fallback else {}
+    h = _graph(classifier=ClassifierGenerator(SIMPLE_CLASSIFICATION) if strategy == "rag" else None, **settings)
+    scripted = ScriptedGenerator(BRIEF, estimate_payload(), BRIEF, estimate_payload())
+
+    async def rag_generation(*args, **kwargs):
+        completion = await scripted(*args, **kwargs)
+        if len(scripted.calls) % 2 == 0:
+            completion.input_tokens = 51
+            completion.output_tokens = 19
+            completion.usage_available = status != "unknown"
+            completion.cache_hit = status == "local_cache"
+            completion.request_cost_usd = 0.0 if completion.cache_hit else 0.001
+            if fallback:
+                effective = h.conductor._rag_targets(h.cfg)[1]
+                completion.model = "gpt-4o-2024-08-06"
+                completion.sent_payload = {"model": effective.model, **effective.options}
+        return completion
+
+    h.rag_generator = rag_generation
+    pipe, _, exact, _, _ = pipeline(h)
+    assert not (await pipe.run(request(), PROMPT_VERSION)).cached
+    await h.conductor.from_transcript(TRANSCRIPT, "r2", legacy=_never)
+    (entry,) = exact.store.values()
+    ((raw, _),) = h.idempotency._memory.values()
+    provenance = entry["provenance"]
+    assert provenance == json.loads(raw)["provenance"]
+    if fallback:
+        assert provenance["requested"]["model"] == "gpt-4o-mini"
+        assert provenance["effective"]["model"] == "gpt-4o"
+        assert provenance["reported_model"] == "gpt-4o-2024-08-06"
+    usage = provenance["usage"]
+    assert usage["status"] == status
+    assert (usage["input_tokens"], usage["output_tokens"]) == (
+        (None, None) if status == "unknown" else (300, 80) if strategy == "agent" else (51, 19)
+    )
+    if status != "measured":
+        assert usage["request_cost_usd"] == (None if status == "unknown" else 0.0)
+    assert (await pipe.run(request(), PROMPT_VERSION)).cached
+    await h.conductor.from_transcript(TRANSCRIPT, "r2", legacy=_never)
+    assert len(h.classifier.calls) == 2
+
+
+class _MemoryCompletionCache:
+    """Almacén de completions del wrapper real, en memoria y con ida y vuelta JSON como Redis."""
+
+    def __init__(self):
+        self.store: dict[str, str] = {}
+
+    async def get(self, key):
+        raw = self.store.get(key)
+        return json.loads(raw) if raw is not None else None
+
+    async def set(self, key, value):
+        self.store[key] = json.dumps(value)
+
+
+@pytest.mark.parametrize("layer", ["exact", "idempotency"])
+async def test_s13r_h3_local_completion_hit_keeps_requested_destination_and_reported_snapshot(clock, layer):
+    """H3 (candidata 205): RAG a `gpt-4o` cuya respuesta reporta `gpt-4o-2024-08-06`. Al recuperar la completion de la
+    caché local del wrapper real, la procedencia conserva el destino solicitado y el modelo reportado, con uso local."""
+    from app.foundation.llm.wrapper import LLMWrapper
+
+    h = _graph(classifier=ClassifierGenerator(SIMPLE_CLASSIFICATION), generation_model="gpt-4o")
+    requested = h.conductor._rag_targets(h.cfg)[0]
+    assert (requested.provider, requested.model) == ("openai", "gpt-4o")
+    completions = _MemoryCompletionCache()
+    wrapper = LLMWrapper(h.cfg, completions)
+    outcomes = [BRIEF, estimate_payload()]
+    sent = []
+
+    async def rag_generation(messages, accept=None, **options):
+        async def call(provider, target_model):  # adaptador simulado: envía el destino y el proveedor reporta el snapshot
+            payload = {"model": target_model, **requested.options}
+            sent.append(payload)
+            text = json.dumps(outcomes[(len(sent) - 1) % 2])
+            return Completion(text=text, model="gpt-4o-2024-08-06", provider=provider, finish_reason="stop",
+                              input_tokens=51, output_tokens=19, sent_payload=payload)
+
+        return await wrapper.complete(messages[0]["content"], messages[1:], "gpt-4o", 4000, None, True, call, accept)
+
+    h.rag_generator = rag_generation
+    pipe, _, exact, _, _ = pipeline(h)
+
+    async def run(index):
+        if layer == "exact":
+            assert not (await pipe.run(request(), PROMPT_VERSION)).cached
+            entries = list(exact.store.values())
+            exact.store.clear()  # la siguiente ejecución vuelve a generar y solo la completion sale de la caché local
+            return entries[0]["provenance"] if entries else None
+        await h.conductor.from_transcript(TRANSCRIPT, f"h3-{index}", legacy=_never)
+        stored = [json.loads(raw) for raw, _ in h.idempotency._memory.values()]
+        found = [value["provenance"] for value in stored if value.get("provenance")]
+        h.idempotency._memory.clear()
+        return found[0] if found else None
+
+    measured = await run(1)
+    calls = len(sent)
+    assert measured is not None and measured["usage"]["status"] == "measured"
+    local = await run(2)
+    assert len(sent) == calls  # la segunda generación no llegó al proveedor: acierto local del wrapper
+    assert local is not None, "la procedencia se pierde con el acierto local de la completion"
+    assert local["requested"] == measured["requested"] == requested.model_dump(mode="json")
+    assert local["effective"] == measured["effective"] == requested.model_dump(mode="json")
+    assert local["reported_model"] == measured["reported_model"] == "gpt-4o-2024-08-06"
+    assert local["usage"] == {"status": "local_cache", "input_tokens": 51, "output_tokens": 19, "request_cost_usd": 0.0}
+    for raw in completions.store.values():  # la caché local guarda el destino enviado junto al modelo reportado
+        entry = json.loads(raw)
+        assert entry["model"] == "gpt-4o-2024-08-06" and entry["sent_payload"]["model"] == "gpt-4o"

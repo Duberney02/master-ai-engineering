@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
-import logfire
-
 from app.domain.agent_estimate import AssembledEstimate, QualityReport
-from app.domain.graph.context import CONTEXT_KEY, QualityParams, RunContext
+from app.domain.graph.context import CONTEXT_KEY, JudgeUsage, QualityParams, RunContext
 from app.domain.graph.nodes import GraphFailure
+from app.domain.graph.selection_budget import SelectionUsage
 from app.domain.graph.state import GraphStatus
 from app.foundation.llm.structured import Generator
 from app.generation.agentic.complexity_router import RouterOutcome
 
 ENGINE_NAME = "langgraph"
-ENGINE_VERSION = "s13-v1"
+ENGINE_VERSION = "s13-v2"
 
 
 @dataclass(frozen=True)
@@ -35,9 +35,8 @@ class GraphExecution:
 
 
 class LangGraphEstimationEngine:
-    def __init__(self, graph, *, selection_model: str | None = None) -> None:
+    def __init__(self, graph) -> None:
         self._graph = graph
-        self.selection_model = selection_model
 
     @staticmethod
     def engine_identity() -> tuple[str, str]:
@@ -51,8 +50,13 @@ class LangGraphEstimationEngine:
         selection_generate: Generator,
         validation_generate: Generator,
         quality: QualityParams,
+        selection_usage: SelectionUsage,
+        on_search: Callable[[int], None],
+        judge_usage: JudgeUsage,
         request_id: str | None = None,
     ) -> GraphExecution:
+        import logfire
+
         thread_id = str(uuid.uuid4())
         run = RunContext(
             routed=routed,
@@ -61,6 +65,9 @@ class LangGraphEstimationEngine:
             selection_generate=selection_generate,
             validation_generate=validation_generate,
             quality=quality,
+            selection_usage=selection_usage,
+            on_search=on_search,
+            judge_usage=judge_usage,
         )
         config = {"configurable": {"thread_id": thread_id, CONTEXT_KEY: run}}
         started = time.monotonic()

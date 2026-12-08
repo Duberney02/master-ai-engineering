@@ -12,14 +12,22 @@ Sesión 11: `assemble` aplica la aumentación (compresión y reordenación) tras
 las citas por línea y, con el gate habilitado, rebaja la confianza a `low` si alguna línea queda `degraded`.
 """
 
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import structlog
 
 from app.config import Settings
-from app.foundation.llm.runtime_config import RetrievalToggles, RuntimeRetrievalConfig, request_settings
+from app.foundation.llm.runtime_config import (
+    RetrievalToggles,
+    RuntimeRetrievalConfig,
+    effective_retrieval,
+    request_settings,
+)
 from app.foundation.llm.service import generate_from_messages
 from app.foundation.llm.structured import Generator, generate_structured
+from app.foundation.llm.wrapper import Completion
 from app.generation.rag.chunking.base import count_tokens
 from app.generation.rag.context_assembler import build_context_block, truncate_to_token_budget
 from app.generation.rag.errors import GenerationError, MalformedEstimateError
@@ -53,6 +61,9 @@ KNOWN_SECTORS = frozenset(
 )
 
 _GENERATION_MAX_TOKENS = 8000
+_generation_observer: ContextVar[Callable[[Completion], None] | None] = ContextVar(
+    "rag_generation_observer", default=None
+)
 
 CITATION_FEEDBACK = (
     "Tu respuesta anterior citó source_id que no están en el contexto: {ids}. Cita solo el atributo `id` de los "
@@ -118,9 +129,7 @@ class GroundedEstimator:
 
     async def retrieval_toggles(self) -> RetrievalToggles:
         """Parámetros de recuperación efectivos: override de runtime (Redis) y, sin él, `Settings`."""
-        if self._runtime_retrieval is None:
-            return RetrievalToggles.from_settings(self.settings)
-        return await self._runtime_retrieval.effective()
+        return await effective_retrieval(self.settings, self._runtime_retrieval)
 
     # --- Etapas (reutilizadas por `/v1/estimate/stages/*`) -----------------------------------------------------
 
@@ -181,9 +190,12 @@ class GroundedEstimator:
             options["model"] = self.settings.generation_model
         messages = build_generation_messages(context_block, query, feedback)
         try:
-            estimate, _ = await generate_structured(self._generate, messages, Estimate, **options)
+            estimate, completions = await generate_structured(self._generate, messages, Estimate, **options)
         except Exception as exc:
             raise GenerationError("grounded estimate generation failed") from exc
+        observer = _generation_observer.get()
+        if observer is not None:
+            observer(completions[-1])
         return estimate
 
     async def structure(self, query: EstimationQuery) -> StructureResult:
@@ -254,12 +266,20 @@ class GroundedEstimator:
             await self._idempotency.set(idempotency_key, estimate)
         return estimate
 
-    async def estimate_with_evidence(self, transcript: str, *, use_judge: bool = True) -> EstimationRun:
+    async def estimate_with_evidence(
+        self, transcript: str, *, use_judge: bool = True, on_generation: Callable[[Completion], None] | None = None
+    ) -> EstimationRun:
         """El MISMO pipeline que `estimate_from_transcript` (sin caché de idempotencia), con su evidencia.
 
         Para la evaluación: devuelve la estimación final y los contextos, el informe del gate y los reintentos de ESTA
         ejecución. `use_judge=False` aplica el gate solo con el ancla numérica. Mismos errores `RagError`."""
-        return await self._run(transcript, use_judge=use_judge)
+        if on_generation is None:
+            return await self._run(transcript, use_judge=use_judge)
+        token = _generation_observer.set(on_generation)
+        try:
+            return await self._run(transcript, use_judge=use_judge)
+        finally:
+            _generation_observer.reset(token)
 
     async def _run(self, transcript: str, *, use_judge: bool = True) -> EstimationRun:
         async with request_settings(self.settings):  # reformulación y generación comparten la configuración efectiva

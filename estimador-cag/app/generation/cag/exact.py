@@ -1,8 +1,9 @@
 """Caché exacta de resultados validados: clave SHA-256 de solicitud, versión de prompt, proveedor y modelo."""
 
 import structlog
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_serializer
 
+from app.domain.schemas.adaptive_cache import AdaptiveProvenance
 from app.domain.schemas.project_estimation import EstimationRequest, EstimationResult
 from app.foundation.llm.cache import EstimationCache, digest, make_key
 
@@ -40,6 +41,14 @@ class CachedEstimation(BaseModel):
     # CAG entries: identity of the generation that produced it (model + non-historical options + fallback). Entries
     # written before this field existed have none: their configuration cannot be verified, so they are not reused.
     identity: str = ""
+    provenance: object | None = None
+
+    @field_serializer("provenance")
+    def _serialize_provenance(self, value):
+        return value.model_dump(mode="json") if isinstance(value, AdaptiveProvenance) else value
+
+    def cache_payload(self) -> dict:
+        return self.model_dump(mode="json", exclude={"provenance"} if self.provenance is None else None)
 
     @classmethod
     def parse(cls, raw: object) -> "CachedEstimation | None":

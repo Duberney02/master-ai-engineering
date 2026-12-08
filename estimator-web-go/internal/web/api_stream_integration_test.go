@@ -19,15 +19,122 @@ import (
 )
 
 type integrationState struct {
-	Rows           []string `json:"rows"`
-	CacheWrites    int      `json:"cache_writes"`
-	Posts          int      `json:"posts"`
-	ProviderActive bool     `json:"provider_active"`
-	ProviderClosed bool     `json:"provider_closed"`
-	Writing        bool     `json:"writing"`
-	WriteClosed    bool     `json:"write_closed"`
-	Committed      int      `json:"committed"`
-	ResponseClosed bool     `json:"response_closed"`
+	Rows           []string        `json:"rows"`
+	CacheWrites    int             `json:"cache_writes"`
+	Posts          int             `json:"posts"`
+	ProviderActive bool            `json:"provider_active"`
+	ProviderClosed bool            `json:"provider_closed"`
+	Writing        bool            `json:"writing"`
+	WriteClosed    bool            `json:"write_closed"`
+	Committed      int             `json:"committed"`
+	ResponseClosed bool            `json:"response_closed"`
+	CacheEntered   bool            `json:"cache_entered"`
+	CacheClosed    bool            `json:"cache_closed"`
+	ExactCommitted bool            `json:"exact_committed"`
+	Terminal       []terminalState `json:"terminal"`
+	SelectionCalls int             `json:"selection_calls"`
+}
+
+type terminalState struct {
+	Event string `json:"event"`
+	Kind  string `json:"kind"`
+	Usage map[string]struct {
+		Calls   int `json:"calls"`
+		Input   int `json:"input_tokens"`
+		Unknown int `json:"unknown_calls"`
+	} `json:"usage_by_stage"`
+}
+
+func TestS13CancellationThroughPython(t *testing.T) {
+	python := os.Getenv("PYTHON_S13_FIXTURE_URL")
+	if python == "" {
+		t.Skip("requiere el fixture S13 aislado")
+	}
+	server, err := New(config.Config{APIURL: python}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(server.Handler())
+	defer front.Close()
+	client := &http.Client{Timeout: 6 * time.Second}
+	runID := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, path := range []string{"/api/v1/estimate", "/api/v1/estimate/stream"} {
+		for _, scenario := range []string{"before", "exact-before", "exact-after", "write"} {
+			t.Run(path+"/"+scenario, func(t *testing.T) {
+				reset, err := client.Post(python+"/__test/reset/"+scenario, "application/json", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reset.Body.Close()
+				if reset.StatusCode != 200 {
+					t.Fatalf("reinicio: %d", reset.StatusCode)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				input := strings.Replace(estimateRequest, "Una descripción suficiente para estimar.",
+					"Necesitamos estimar una aplicación con frontend, backend, autenticación y despliegue independiente. "+runID+" "+path+" "+scenario, 1)
+				req, err := http.NewRequestWithContext(ctx, "POST", front.URL+path, strings.NewReader(input))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				finished := make(chan error, 1)
+				go func() {
+					response, err := client.Do(req)
+					if response != nil {
+						_, err = io.Copy(io.Discard, response.Body)
+						response.Body.Close()
+					}
+					finished <- err
+				}()
+				waitIntegrationState(t, client, python, func(s integrationState) bool {
+					switch scenario {
+					case "before":
+						return s.ProviderActive
+					case "exact-before":
+						return s.CacheEntered && !s.ExactCommitted
+					case "exact-after":
+						return s.ExactCommitted
+					default:
+						return s.Writing && s.ExactCommitted
+					}
+				})
+				cancel()
+				if err := <-finished; !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelación del cliente: %v", err)
+				}
+				result := waitIntegrationState(t, client, python, func(s integrationState) bool { return len(s.Terminal) != 0 })
+				wantCache := scenario == "exact-after" || scenario == "write"
+				if wantCache {
+					probe, err := client.Get(python + "/__test/exact-cache-state")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var stored struct {
+						Committed bool `json:"exact_committed"`
+					}
+					err = json.NewDecoder(probe.Body).Decode(&stored)
+					probe.Body.Close()
+					if err != nil || probe.StatusCode != http.StatusOK || !stored.Committed {
+						t.Fatalf("lectura Redis independiente: status=%d committed=%v err=%v", probe.StatusCode, stored.Committed, err)
+					}
+				}
+				if result.Posts != 1 || result.ProviderActive || !result.ProviderClosed || result.Committed != 0 ||
+					result.ExactCommitted != wantCache || result.Writing != (scenario == "write") ||
+					result.CacheClosed != (scenario != "before") || (scenario == "write" && !result.WriteClosed) {
+					t.Fatalf("escrituras o tareas posteriores a la desconexión: %+v", result)
+				}
+				if len(result.Terminal) != 1 || result.Terminal[0].Event != "estimate_strategy_cancelled" {
+					t.Fatalf("evento terminal: %+v", result.Terminal)
+				}
+				selection := result.Terminal[0].Usage["selection"]
+				if selection.Calls != 1 || (scenario == "before" && selection.Unknown != 1) ||
+					(scenario != "before" && (selection.Unknown != 0 || selection.Input == 0)) {
+					t.Fatalf("consumo terminal: %+v", result.Terminal)
+				}
+			})
+		}
+	}
 }
 
 func TestSSECancellationThroughPython(t *testing.T) {
@@ -119,7 +226,7 @@ func TestSSECancellationThroughPython(t *testing.T) {
 // La encuesta espera una barrera explícita del fixture y limita el tiempo de diagnóstico.
 func waitIntegrationState(t *testing.T, client *http.Client, python string, ready func(integrationState) bool) integrationState {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	var state integrationState
 	for time.Now().Before(deadline) {
 		r, err := client.Get(python + "/__test/state")

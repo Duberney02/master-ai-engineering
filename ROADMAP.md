@@ -45,6 +45,29 @@ Session 13 se cerró con los niveles 1 y 2 aceptados; el nivel 3 (ramas condicio
 
 Deuda técnica registrada: el redactor de spans escribe atributos privados de `ReadableSpan` (frágil ante actualizaciones de OpenTelemetry); `test_s12_campaign.py:1271` falla de forma preexistente (reproducido en la línea base `d706443`); no hay reanudación automática; la reproducibilidad es estructural, no semántica; incidente de privacidad (exportación del cuerpo de la petición en el span HTTP) detectado en la primera ejecución real y remediado (PRIV-01–10); las campañas académicas usan una transcripción sintética y un corpus de 52 componentes.
 
+## Cierre de S13 Audit Remediation (PR #27)
+
+`session-13-audit-remediation` se fusionó en `master` mediante el PR #27 (merge `65b8234`) y está archivado en `openspec/changes/archive/2026-12-08-session-13-audit-remediation/`. Corrige los hallazgos A1–A9 de la auditoría de Session 13 (integridad de caché con `ENGINE_VERSION` `s13-v2`, privacidad de trazas, exportación de telemetría denegada por defecto, snapshot y límites económicos, cancelación, lifecycle de recursos y observabilidad) **sin activar el motor LangGraph, modelos ni llamadas facturables**. Auditoría de implementación: **PASSED WITH FINDINGS**, con H1–H6 y P2 resueltos. No amplía el alcance de F01–F10.
+
+Limitaciones conservadas (detalle en su `verification.md`, apartados 8.2–8.4):
+
+- Independencia de la auditoría limitada: la realizó otro asistente de IA sobre el mismo repositorio y evidencias, sin revisión humana ni externa.
+- La evidencia usa fakes, datos sintéticos y transporte simulado: no acredita calidad semántica ni comportamiento de proveedores reales. La base económica de OpenAI es una estimación para `gpt-4o-mini`; Anthropic carece de base para selección.
+- La comparación AC21 reutiliza las salidas de la base y las pruebas de P2 aprobaron en una sola ejecución por variante, sin estimar la intermitencia.
+
+Deuda técnica registrada:
+
+- Escrituras de checkpoint huérfanas tras una cancelación, que pueden coincidir con el cierre del pool en el `shutdown` (no incumplen ningún requisito acreditado; relacionado con F06).
+- `test_trace08` admite la ausencia del hilo cancelado y solo la ejercita con el estímulo dirigido; falta un control negativo con un acierto de caché que cree un hilo.
+- Los fixtures de integración usan el reloj real con `gpt-4o-mini` y fallarán desde el 2027-01-14 si no se fija la fecha (relacionado con F10).
+
+Oportunidades de simplificación del testing identificadas por Codex. Son deuda técnica **no bloqueante**: se abordan solo cuando un cambio futuro afecte a esos archivos, sin features independientes y aplicando la consolidación solo ante redundancia demostrada (`AGENTS.md`):
+
+1. `test_observability_policy_s13.py`: consolidar las matrices negativas de `OTEL_PROPAGATORS`, preservando ambos modos de exportación y los controles de privacidad.
+2. `test_privacy_s13.py`: consolidar las comprobaciones redundantes de canarios sobre spans y OTLP, preservando cobertura y trazabilidad.
+3. `test_trace_correlation_s13.py`: eliminar la igualdad redundante entre el recuento de hilos y la colección de la que se deriva.
+4. `test_project_structure.py`: reducir las comprobaciones redundantes de rutas de módulos ya cubiertos por pruebas de importación, HTTP y arquitectura.
+
 ## Siguiente actividad prevista
 
-- Revisión independiente del Pull Request de Session 13 y, si se autoriza, su merge. A continuación, la selección del siguiente trabajo entre F01–F10 por parte del propietario.
+- Selección del siguiente trabajo entre F01–F10 por parte del propietario, partiendo de `master` actualizado.

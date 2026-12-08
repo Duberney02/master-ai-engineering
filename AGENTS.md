@@ -95,6 +95,23 @@ docker compose up --build
 
 El Compose raíz levanta la pila de integración: solo React/Nginx publica `127.0.0.1:3001`; Go (3000), la API de IA (8000), Redis y PostgreSQL no publican puertos y se inspeccionan con sondas internas (`docker compose exec`). Desde Windows se accede con `ssh -N -L 3001:127.0.0.1:3001 <usuario>@<servidor>` y el navegador en `http://localhost:3001`. `estimador-cag/docker-compose.yml` levanta solo el backend con recarga y sin puertos; su perfil explícito `diagnostico` publica `127.0.0.1:8000` fuera de la integración. Los proyectos creados desde esos directorios tienen volúmenes separados. Los arneses de validación (red, extremo a extremo, integración Go↔Python, paridad y Nginx) viven en `verification/` (ver su README; `verification/prepare.sh` los prepara desde un clon limpio) y solo operan sobre proyectos `verify-<nombre>`, con `PROJECT=verify-<nombre>` y, si varias sesiones comparten el host, `HEAVY_LOCK=<archivo>` para serializar las operaciones pesadas.
 
+## Validación proporcional y auditorías
+
+Estas pautas ajustan el esfuerzo de verificación al riesgo real. No relajan las garantías de seguridad, Docker, OpenSpec ni el cierre de sesiones de la política de desarrollo.
+
+- **Validación proporcional al riesgo**: dimensiona pruebas, evidencias y revisiones según el impacto del cambio. Los cambios documentales no exigen suites; los que tocan seguridad, privacidad, autorización, contratos públicos, persistencia, costes o proveedores reales exigen la verificación completa de las capas afectadas.
+- **Pruebas dirigidas durante la implementación**: mientras se implementa, ejecuta solo las pruebas de los módulos tocados y de sus contratos directos (`api-test tests/test_x.py -k nombre`, paquetes Go concretos, archivos de Vitest).
+- **Regresión según impacto y aceptación**: ejecuta la regresión completa de un servicio cuando el cambio afecta a sus contratos, a módulos compartidos o a sus criterios de aceptación, y siempre antes del cierre de la sesión. Limítala a los servicios afectados; un cambio solo en Python no obliga a repetir Go ni React, salvo que cambien los contratos entre ellos. Una regresión ya ejecutada sigue vigente para el cierre, sin repetirse, si se justifica que los cambios posteriores no alcanzan su ámbito (ver el punto siguiente).
+- **Reutilización justificada de evidencias**: una evidencia anterior sigue vigente si se demuestra que los archivos que cubre no han cambiado (huellas o diff acotado) y que el cambio no alcanza su ámbito. Registra esa justificación en `verification.md` en lugar de repetir la ejecución.
+- **Auditorías focalizadas**: cada auditoría o revisión declara su alcance (hallazgos, archivos o criterios concretos) y no reabre aspectos ya acreditados sin un indicio nuevo. Los hallazgos fuera de alcance se registran como features o deuda técnica en `ROADMAP.md`, no como bloqueos. Un hallazgo crítico fuera de alcance (seguridad, privacidad, pérdida de datos o coste no acotado) se comunica al propietario, que decide si se corrige en la tarea en curso, bloquea el cierre o se aplaza.
+- **Prompts breves y alcance acotado**: formula las tareas para asistentes con objetivo, alcance, restricciones y criterio de parada explícitos, y remite a esta guía en lugar de repetirla. Una tarea no amplía su alcance sin autorización del propietario.
+- **Límites orientativos de esfuerzo**: no son reglas rígidas, sino señales para detenerse y reconsiderar.
+  - Prompts de 100–150 palabras.
+  - Bloques de trabajo de 30–45 minutos, con un resultado verificable al final de cada uno.
+  - Tras dos intentos sin progreso sobre el mismo problema, detente y replantea el enfoque o consulta al propietario.
+  - Un fallo intermitente admite como máximo tres ciclos de diagnóstico; después se documenta como deuda técnica o se escala al propietario.
+- **Consolidación de pruebas solo ante redundancia demostrada**: fusiona o retira pruebas únicamente cuando se demuestra que otra prueba cubre las mismas aserciones y fronteras. Nunca se retiran pruebas para acelerar una suite ni para ocultar un fallo; un fallo preexistente se documenta y se conserva.
+
 ## OpenSpec, secretos y Git
 
 - Consulta la [guía de OpenSpec](openspec/README.md) para instalar el CLI, invocar los seis workflows, validar y gestionar las habilidades. Usa el CLI nativo para planificación y valida antes del archivado. No invoques superpowers.

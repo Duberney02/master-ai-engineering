@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.config import Settings, Task
-from app.domain.adaptive_estimation import AdaptiveEstimationConductor, within_deadline
+from app.domain.adaptive_estimation import AdaptiveEstimationConductor, ensure_connected, within_deadline
 from app.domain.audience import Audience, AudienceResolution, resolve_audience
 from app.domain.pipeline import EstimationPipeline, PipelineOutcome
 from app.domain.schemas import EstimationRequest, EstimationResult
@@ -301,10 +301,12 @@ class SessionEstimationService:
         metadata, metadata_completions = await self._updated_metadata(
             session, request, draft.result.summary, draft.deadline_at
         )
+        ensure_connected()
         session.record_turn(draft.user, draft.text, metadata)
         self._remember_audience(session, resolution)
         # Política de compresión tras cada turno: anclas y resumen de lo que sale de la ventana.
         compression = await self._bounded_compression(session, draft.deadline_at)
+        ensure_connected()
         outcome = EstimationPipeline._outcome(
             draft.result,
             prompt_version,

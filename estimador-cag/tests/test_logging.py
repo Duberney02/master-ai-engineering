@@ -1,9 +1,11 @@
 import json
 import logging
+from uuid import UUID
 
 import pytest
 import structlog
 
+from app.api.request_id import request_id_middleware
 from app.foundation.llm.service import generate_estimation
 from app.logging_config import configure_logging
 from tests._fakes import openai_response, openai_settings, patch_openai, patch_settings
@@ -96,3 +98,49 @@ async def test_service_emits_structured_events_without_transcription(mocker, cap
     assert started["preprocessing"] == "none"
     assert completed["input_tokens"] == 100 and completed["provider"] == "openai"
     assert "Transcripción privada" not in output and "Estimación privada" not in output
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["historical-disabled", "telemetry-enabled"])
+async def test_request_id_logger_fields_preserve_disabled_behavior_and_add_only_server_uuid(active, capsys):
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from app.api.request_id import REQUEST_ID_HEADER
+
+    configure_logging("production", "INFO")
+    app = Starlette()
+    app.state.langgraph_telemetry = active
+    scope = {
+        "type": "http",
+        "app": app,
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/synthetic",
+        "raw_path": b"/synthetic",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"x-request-id", b"client-id-42")],
+        "server": ("example.test", 80),
+        "client": ("127.0.0.1", 4321),
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def call_next(_request):
+        structlog.get_logger("app.request").info("request_observed", model="synthetic-model")
+        return Response(status_code=204)
+
+    response = await request_id_middleware(Request(scope, receive), call_next)
+    event = json.loads(capsys.readouterr().err)
+    assert response.headers[REQUEST_ID_HEADER] == "client-id-42"
+    assert event["event"] == "request_observed" and event["request_id"] == "client-id-42"
+    assert event["model"] == "synthetic-model" and event["logger"] == "app.request"
+    if active:
+        assert UUID(event["server_request_id"]).version == 4
+        assert event["server_request_id"] != "client-id-42"
+    else:
+        assert "server_request_id" not in event

@@ -7,6 +7,7 @@ figures, internal status, thread isolation and spans without content. They prove
 
 import copy
 import hashlib
+import json
 import operator
 import typing
 from pathlib import Path
@@ -98,7 +99,9 @@ async def test_ac03_nodes_do_not_mutate_and_return_partial_updates():
     h = GraphHarness()
     router = ComplexityRouter(h.cfg, ClassifierGenerator(COMPLEX_CLASSIFICATION))
     routed = await router.classify(TRANSCRIPT)
-    nodes = make_nodes(GraphDeps(searcher=Searcher(ALL_REFS), selection_model="sel-model", selection_price=PRICE))
+    from app.domain.graph.selection_budget import SelectionTarget, SelectionUsage
+
+    nodes = make_nodes(GraphDeps(searcher=Searcher(ALL_REFS)))
     run = RunContext(
         routed=routed,
         thread_id="t",
@@ -106,6 +109,8 @@ async def test_ac03_nodes_do_not_mutate_and_return_partial_updates():
         selection_generate=h.selector,
         validation_generate=h.rag_generator,
         quality=QualityParams(0.05, False, None),
+        selection_usage=SelectionUsage(SelectionTarget.resolve(h.cfg)),
+        on_search=lambda count: None,
     )
     config = {"configurable": {"run_context": run}}
     state: dict = {"transcript": TRANSCRIPT, "budget_matches": [], "errors": []}
@@ -189,6 +194,55 @@ async def test_ac07_status_validated_and_needs_review():
     partial = await _run(GraphHarness(refs=PARTIAL_REFS))
     assert partial.agent["graph_status"] == "needs_review"
     assert partial.status == "partial" and partial.cacheable is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("violation", ["unknown", "duplicate", "missing_id", "repeated_id", "foreign_id"])
+async def test_s13r_selection_violations_survive_normalization(violation):
+    class Selector(SelectionGenerator):
+        async def __call__(self, messages, accept=None, **options):
+            answer = await super().__call__(messages, accept, **options)
+            data = json.loads(answer.text)
+            rows = data["components"]
+            if violation == "unknown":
+                rows.append({"name": "Componente ajeno", "source_ids": [999]})
+            elif violation == "duplicate":
+                rows.append({"name": f" {BACKEND.lower()} ", "source_ids": [2, 999]})
+            else:
+                rows[0]["source_ids"].append({"missing_id": 999, "repeated_id": 1, "foreign_id": 20}[violation])
+            return answer.model_copy(update={"text": json.dumps(data)})
+
+    h = GraphHarness(selector=Selector({BACKEND: [1], SAP: [10], MOBILE: [20], ANALYTICS: [3]}))
+    outcome = await _run(h)
+    saved = h.saver.get_tuple({"configurable": {"thread_id": outcome.agent["thread_id"]}})
+    state = saved.checkpoint["channel_values"]
+    if violation in {"unknown", "duplicate"}:
+        assert f"selection_{violation}_components:1" in state["errors"]
+    if violation == "duplicate":  # dos infracciones de la misma fila: alias duplicado e ID inexistente
+        assert "selection_reference_unknown:1" in state["errors"]
+    assert "selection_discarded_references:1" in state["errors"]
+    assert state["selection"][BACKEND] == [1]
+    assert outcome.status == "complete"
+    assert outcome.agent["graph_status"] == "needs_review" and not outcome.cacheable
+
+
+@pytest.mark.asyncio
+async def test_s13r_gate_degrades_even_if_confidence_is_already_low():
+    h = GraphHarness(
+        selector=SelectionGenerator({BACKEND: [1], SAP: [10], MOBILE: [20], ANALYTICS: [3]}),
+        hallucination_numeric_tolerance=0.05,
+    )
+    outcome = await _run(h)
+    assert outcome.status == "complete" and outcome.estimate.confidence == "low"
+    assert outcome.agent["graph_status"] == "needs_review" and not outcome.cacheable
+
+
+@pytest.mark.asyncio
+async def test_s13r_rejected_narrative_prevents_validated():
+    outcome = await _run(GraphHarness(selector=SelectionGenerator(summary=f"{BACKEND}: 9999 hours.")))
+    assert outcome.status == "complete"
+    assert "9999" not in outcome.estimate.reasoning
+    assert outcome.agent["graph_status"] == "needs_review" and not outcome.cacheable
 
 
 @pytest.mark.asyncio
@@ -400,13 +454,13 @@ async def test_review_technical_ceilings_are_enforced():
     h.graph = None
     from app.domain.graph import GraphDeps, LangGraphEstimationEngine, build_graph
 
-    deps = GraphDeps(searcher=Searcher(ALL_REFS), selection_model="m", max_searches=3, selection_price=PRICE)
+    deps = GraphDeps(searcher=Searcher(ALL_REFS), max_searches=3)
     h.conductor._graph_engine = LangGraphEstimationEngine(build_graph(h.saver, deps))
     with pytest.raises(AdaptiveEstimationError) as err:
         await _run(h)
     assert err.value.kind == "graph_search_limit_exceeded"
     assert ComponentManifest is not None
-    deps = GraphDeps(searcher=Searcher(ALL_REFS), selection_model="m", max_cost_usd=0.0001, selection_price=PRICE)
+    deps = GraphDeps(searcher=Searcher(ALL_REFS), max_cost_usd=0.0001)
     h.conductor._graph_engine = LangGraphEstimationEngine(build_graph(h.saver, deps))
     with pytest.raises(AdaptiveEstimationError) as err:
         await _run(h)

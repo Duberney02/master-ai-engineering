@@ -29,6 +29,8 @@ CANARY_OF = {
     "PRIV-06": ["prompt", "provider_response", "provider_exception"],
     "PRIV-07": ["reference_text"],
     "PRIV-08": ["sql_param", "provider_exception"],
+    "S13R-01": ["request_id"],
+    "S13R-02": ["host", "user_agent", "route", "traceparent", "incoming_parent", "tracestate", "baggage"],
 }
 
 
@@ -55,7 +57,6 @@ def report() -> dict:
         "ESTIMATE_API_KEY": "CANARY_APIKEY_9f3a",
         "LOGFIRE_TOKEN": "pylf_v1_fake_token_for_tests",
         "LOGFIRE_EXPORT_ENABLED": "false",
-        "LOGFIRE_IGNORE_NO_CONFIG": "1",
     }
     env.pop("REDIS_URL", None)
     done = subprocess.run([sys.executable, str(PROBE)], capture_output=True, text=True, env=env, timeout=240, cwd=root)
@@ -74,7 +75,9 @@ def _clean(report, keys):
 
 
 def test_probe_ran_the_scenarios_and_delivered_payloads(report):
-    assert report["statuses"] == {"priv-valid": 200, "priv-422": 422, "priv-502": 502}
+    assert report["statuses"] == {
+        "priv-valid": 200, "priv-422": 422, "priv-502": 502, "probe-valid": 200, "probe-422": 422, "probe-500": 500,
+    }
     assert report["spans_count"] > 20 and report["otlp_payloads"] >= 1 and report["otlp_bytes"] > 1000
 
 
@@ -94,5 +97,70 @@ def test_priv10_no_canary_in_the_serialized_otlp_payload(report):
 def test_endpoint_arguments_are_not_recorded_but_safe_information_remains(report):
     assert report["fastapi_arguments_present"] is False
     keys = set(report["http_span_attribute_keys"])
-    assert {"http.method", "http.route", "fastapi.route.name"} <= keys or {"http.method", "http.target"} <= keys
+    assert {"http.method", "http.route"} <= keys, keys
+    assert not {"url.path", "http.target"} & keys
     assert any(k.startswith("http.status_code") or k == "http.response.status_code" for k in keys)
+
+
+def test_s13r_global_propagator_identity_is_preserved(report):
+    assert report["same_propagator"]
+
+
+INCOMING_TRACE = "12abcdef" * 4
+
+
+def test_s13r_http_spans_use_the_route_template_for_valid_422_and_failed_requests(report):
+    probes = [s for s in report["server_spans"] if s["route"] == "/probe/{segment}"]
+    assert sorted(s["status"] for s in probes) == [200, 422, 500], report["server_spans"]
+    assert all(s["name"] == "POST /probe/{segment}" for s in probes)
+
+
+def test_s13r_incoming_trace_context_is_not_adopted(report):
+    servers = report["server_spans"]
+    assert len(servers) == 6, servers  # tres peticiones al endpoint real y tres a la ruta de sonda
+    assert all(s["parent"] is None and s["trace_id"] != INCOMING_TRACE for s in servers), servers
+    assert len({s["trace_id"] for s in servers}) == len(servers)  # el servicio genera cada Trace ID
+    views = report["handler_views"]
+    assert len(views) == 2 and all(v["trace_id"] != INCOMING_TRACE and v["baggage"] == {} for v in views), views
+
+
+def test_s13r_contract_headers_reach_the_handler_intact(report):
+    for view in report["handler_views"]:
+        assert view["contract"] == {
+            "x-request-id": "CANARY_REQUEST_ID_9f3a",
+            "x-api-key": "CANARY_APIKEY_9f3a",
+            "authorization": "Bearer CANARY_AUTH_9f3a",
+            "content-type": "application/json",
+        }
+
+
+def test_s13r_active_application_view_has_no_propagation_headers(report):
+    assert [v["propagation_seen"] for v in report["handler_views"]] == [[], []]
+
+
+def test_s13r_outgoing_injection_follows_the_handler_context(report):
+    traces = {v["trace_id"] for v in report["handler_views"]}
+    assert len(report["outgoing"]) == 2, report["outgoing"]
+    for header in report["outgoing"]:
+        assert header["traceparent"] and header["traceparent"].split("-")[1] in traces
+
+
+def test_s13r_outgoing_injection_does_not_carry_the_incoming_context(report):
+    for header in report["outgoing"]:
+        assert INCOMING_TRACE not in header["traceparent"]
+        assert not header["baggage"] and not header["tracestate"]
+
+
+def test_s13r_other_application_keeps_legitimate_extraction_and_has_no_filter(report):
+    other = report["other_app"]
+    assert other["trace_id"] == INCOMING_TRACE
+    assert other["baggage"] == {"fixture": "CANARY_BAGGAGE_9f3a"}
+    assert other["instrumented"] is False
+
+
+def test_s13r_graph_spans_carry_only_documented_resource_keys(report):
+    """AC04: el exportador en memoria recibe spans del grafo con claves de recurso de la lista documentada (T2)."""
+    prefixes = ("service.", "telemetry.sdk.", "process.runtime.", "os.")
+    keys = {"deployment.environment", "deployment.environment.name", "host.name", "host.arch", "service.instance.id"}
+    assert report["resource_keys"]
+    assert all(k in keys or k.startswith(prefixes) for k in report["resource_keys"]), report["resource_keys"]

@@ -36,13 +36,15 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import psycopg
 import structlog
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.domain.agent_estimate import EstimateAssemblyError, assemble_estimate, review_assembled
@@ -53,12 +55,23 @@ from app.domain.estimate_projection import (
     project_native,
 )
 from app.domain.graph import GraphFailure, LangGraphEstimationEngine, QualityParams
+from app.domain.graph.context import JudgeUsage
+from app.domain.graph.selection_budget import SelectionRejected, SelectionTarget, SelectionUsage
 from app.domain.schemas import EstimationResult
+from app.domain.schemas.adaptive_cache import AdaptiveProvenance, GenerationDestination, GenerationUsage
 from app.domain.schemas.project_estimation import DetailLevel, OutputFormat
+from app.foundation.llm import lifecycle
 from app.foundation.llm.cache import digest
+from app.foundation.llm.runtime_config import effective_settings, request_retrieval, request_settings
 from app.foundation.llm.service import without_provider_storage
 from app.foundation.llm.structured import Generator, StructuredOutputError
-from app.foundation.llm.wrapper import Completion
+from app.foundation.llm.wrapper import (
+    Completion,
+    LLMWrapper,
+    anthropic_request_options,
+    openai_output_options,
+    openai_request_options,
+)
 from app.foundation.prompts.agent_loop import MANIFEST_AGENT_PROMPT_VERSION, load_agent_instructions
 from app.generation.agentic.agent_trace import AgentTrace
 from app.generation.agentic.complexity_router import (
@@ -75,7 +88,7 @@ from app.generation.agentic.estimation_agent import (
 )
 from app.generation.agentic.estimation_tools import MAX_QUERY_CHARS
 from app.generation.rag.errors import RagError
-from app.generation.rag.estimator import GroundedEstimator, insufficient_estimate
+from app.generation.rag.estimator import _GENERATION_MAX_TOKENS, GroundedEstimator, insufficient_estimate
 from app.generation.rag.idempotency import IdempotencyStore
 from app.generation.rag.schemas import Estimate
 
@@ -164,6 +177,7 @@ class StageUsage:
     # The only measurement is the provider's `usage.prompt_tokens`, recorded by the campaign ledger when it is enabled.
     estimated_embedding_tokens: int = 0
     upper_bound_embedding_tokens: int = 0
+    selection_detail: dict = field(default_factory=dict)
 
     def as_log(self) -> dict:
         return {
@@ -177,6 +191,7 @@ class StageUsage:
             "measured": self.measured,
             "estimated_embedding_tokens": self.estimated_embedding_tokens,
             "upper_bound_embedding_tokens": self.upper_bound_embedding_tokens,
+            **self.selection_detail,
         }
 
 
@@ -245,7 +260,8 @@ async def within_deadline(awaitable, deadline_at: float | None, *, strategy: Str
         async with asyncio.timeout_at(deadline_at):
             return await awaitable
     except TimeoutError:
-        logger.error("estimate_strategy_failed", kind="timeout", strategy=strategy, stage="pre_or_post_execution")
+        if _terminal.get() is None:
+            logger.error("estimate_strategy_failed", kind="timeout", strategy=strategy, stage="pre_or_post_execution")
         raise AdaptiveEstimationError("timeout", (), strategy) from None
 
 
@@ -262,6 +278,7 @@ class AdaptiveOutcome:
     duration_ms: int = 0
     classifier_model: str = ""
     agent: dict = field(default_factory=dict)
+    provenance: AdaptiveProvenance | None = None
 
     @property
     def input_tokens(self) -> int:
@@ -303,6 +320,8 @@ class _Context:
     recorders: dict[str, UsageRecorder] = field(default_factory=dict)
     agent_run: AgentRunResult | None = None
     graph_searches: int = 0
+    selection: SelectionUsage | None = None
+    judge: JudgeUsage | None = None
     strategy: Strategy | None = None
 
     def usage(self) -> tuple[StageUsage, ...]:
@@ -310,6 +329,40 @@ class _Context:
         if self.classifier_usage is not None:
             stages.append(self.classifier_usage)
         stages.extend(r.usage(stage) for stage, r in self.recorders.items() if r.completions)
+        if self.selection is not None:
+            selection = self.selection
+            stages.append(StageUsage(
+                "selection", calls=selection.calls, input_tokens=selection.input_tokens,
+                output_tokens=selection.output_tokens, reasoning_tokens=selection.reasoning_tokens,
+                cached_tokens=selection.cached_tokens,
+                cost_usd=(
+                    round(selection.subtotal, 9)
+                    if selection.observed_calls and not selection.unknown_calls
+                    else None
+                ),
+                measured=selection.observed_calls > 0 and selection.unknown_calls == 0,
+                selection_detail={
+                    "model": selection.target.model, "provider": selection.target.provider,
+                    "local_hits": selection.local_hits, "observed_calls": selection.observed_calls,
+                    "unknown_calls": selection.unknown_calls,
+                    "historical_tokens": selection.historical_tokens,
+                    "known_subtotal_usd": round(selection.subtotal, 9) if selection.observed_calls else None,
+                },
+            ))
+        if self.judge is not None and self.judge.calls:
+            judge = self.judge
+            stages.append(StageUsage(
+                "validation", calls=judge.calls, input_tokens=judge.input_tokens, output_tokens=judge.output_tokens,
+                cached_tokens=judge.cached_tokens, reasoning_tokens=judge.reasoning_tokens,
+                cost_usd=(
+                    round(judge.subtotal, 9)
+                    if judge.subtotal is not None and not (judge.unknown or judge.unknown_price)
+                    else None
+                ),
+                measured=judge.observed > 0 and judge.unknown == 0,
+                selection_detail={"model": judge.model, "attempts_sent": judge.sent, "unknown_calls": judge.unknown,
+                                  "known_subtotal_usd": judge.subtotal},
+            ))
         if self.agent_run is not None:
             run = self.agent_run
             searches = sum(1 for step in run.trace.steps for a in step.actions if a.tool == "search_budgets")
@@ -349,6 +402,56 @@ class _Context:
         return tuple(stages)
 
 
+@dataclass
+class _Terminal:
+    context: _Context | None = None
+    result: dict = field(default_factory=dict)
+    failure_kind: str | None = None
+
+    def attributes(self) -> dict:
+        if self.context is None:
+            return self.result
+        return {
+            **self.result,
+            "strategy": self.context.strategy,
+            "usage_by_stage": {stage.stage: stage.as_log() for stage in self.context.usage()},
+        }
+
+
+_terminal: ContextVar[_Terminal | None] = ContextVar("adaptive_terminal", default=None)
+
+
+@contextmanager
+def strategy_terminal(active: bool):
+    """Emite el desenlace efectivo desde el propietario de las escrituras exteriores."""
+    if not active:
+        yield
+        return
+    terminal = _Terminal()
+    marker = _terminal.set(terminal)
+    try:
+        yield
+    except (asyncio.CancelledError, Exception) as exc:
+        attrs = terminal.attributes()
+        if isinstance(exc, asyncio.CancelledError) or isinstance(exc, HTTPException) and exc.status_code == 499:
+            logger.info("estimate_strategy_cancelled", **attrs)
+        else:
+            cause = exc.__cause__
+            kind = terminal.failure_kind or getattr(exc, "kind", getattr(cause, "kind", type(exc).__name__))
+            logger.error("estimate_strategy_failed", kind=kind, **attrs)
+        raise
+    else:
+        logger.info("estimate_strategy_completed", **terminal.attributes())
+    finally:
+        _terminal.reset(marker)
+
+
+def ensure_connected() -> None:
+    task = asyncio.current_task()
+    if _terminal.get() is not None and task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
 AgentSession = Callable[[], AbstractAsyncContextManager[EstimationAgent]]
 RagFactory = Callable[[Generator], GroundedEstimator]
 Legacy = Callable[[], Awaitable]
@@ -382,11 +485,28 @@ class AdaptiveEstimationConductor:
     def check_eligibility(**kwargs) -> Eligibility:
         return check_eligibility(**kwargs)
 
+    @property
+    def langgraph_enabled(self) -> bool:
+        return self._settings.langgraph_orchestration_enabled
+
+    @asynccontextmanager
+    async def retrieval_snapshot(self, deadline_at: float | None = None):
+        if not self.langgraph_enabled:
+            yield
+            return
+
+        async def resolve():
+            return await within_deadline(self._rag_factory(self._generate).retrieval_toggles(), deadline_at)
+
+        async with request_retrieval(resolve):
+            yield
+
     async def namespace(self) -> str:
         """Identity of the adaptive configuration. Any change of model, prompt, policy, retrieval, quality control,
         projection parameter, authorization context or contract version gives a different key space, and the CAG path
         (whose keys never contain it) can never serve or be served by an adaptive entry."""
-        s = self._settings
+        s = (await effective_settings(self._settings)
+             if self._settings.langgraph_orchestration_enabled else self._settings)
         toggles = await self._rag_factory(self._generate).retrieval_toggles()
         router_prompt = self._router.prompt_identity
         agent_prompt = load_agent_instructions(MANIFEST_AGENT_PROMPT_VERSION)
@@ -416,20 +536,72 @@ class AdaptiveEstimationConductor:
             # Engine identity: a manual-agent result is never served as a LangGraph one (nor the reverse). Added ONLY
             # with the switch on, so every historical key is unchanged with it off.
             payload["engine"] = list(LangGraphEstimationEngine.engine_identity()) + [
-                s.generation_model or s.effective_model()
+                SelectionTarget.resolve(s).identity()
             ]
+            payload["rag"]["destinations"] = [destination.model_dump() for destination in self._rag_targets(s)]
         return digest(payload)
+
+    @staticmethod
+    def _rag_targets(settings: Settings) -> list[GenerationDestination]:
+        return [
+            GenerationDestination(
+                provider=provider, model=model,
+                options=({**openai_request_options(settings), **openai_output_options(_GENERATION_MAX_TOKENS, None)}
+                         if provider == "openai" else anthropic_request_options(_GENERATION_MAX_TOKENS, None)),
+            )
+            for provider, model in LLMWrapper(settings).targets(
+                settings.generation_model or settings.effective_model(), True
+            )
+        ]
+
+    @staticmethod
+    def _selection_destination(target: SelectionTarget) -> GenerationDestination:
+        return GenerationDestination(provider=target.provider, model=target.model, options=dict(target.params))
+
+    async def usable_result(self, strategy: str, raw: object, *, replay: bool = False) -> bool:
+        """Primero valida el destino de la estrategia conocida, luego la procedencia del acierto."""
+        if strategy not in ("rag", "agent") and isinstance(raw, dict):
+            strategy = raw.get("strategy", "")
+        settings = await effective_settings(self._settings)
+        destinations = []
+        if strategy == "agent":
+            target = SelectionTarget.resolve(settings)
+            try:
+                target.validate()
+            except SelectionRejected as exc:
+                raise AdaptiveEstimationError(f"graph_{exc.kind}", (), "agent") from None
+            destinations = [self._selection_destination(target)]
+        elif strategy == "rag":
+            destinations = self._rag_targets(settings)
+            current = destinations[0]
+            if lifecycle.problem(current.provider, current.model, "text", current.options):
+                raise AdaptiveEstimationError("rag_generation_target_unusable", (), "rag")
+
+        try:
+            origin = AdaptiveProvenance.model_validate(raw)
+        except ValidationError:
+            origin = None
+        valid = False
+        if origin is not None and destinations and origin.strategy == strategy and origin.requested == destinations[0]:
+            effective = origin.effective
+            valid = (
+                effective in destinations
+                and not lifecycle.problem(effective.provider, effective.model, "text", effective.options)
+                and not lifecycle.problem(effective.provider, origin.reported_model, "text", effective.options)
+            )
+        if replay and not valid:
+            raise AdaptiveEstimationError("adaptive_replay_unusable", ())
+        return valid
 
     # --- public entry points --------------------------------------------------------------------------------------
 
     def record_legacy(self, reason: str) -> None:
         """One event for a request that follows the historical path (exclusion reason only, no content)."""
-        logger.info("estimate_strategy_completed", strategy="legacy_cag", eligibility_reason=reason, cache_hit=False)
+        self._record_completion(strategy="legacy_cag", eligibility_reason=reason, cache_hit=False)
 
     def record_cache_hit(self, layer: str, *, strategy: str = "") -> None:
         """A cache hit is reported as such: it ran no classification and no loop."""
-        logger.info(
-            "estimate_strategy_completed",
+        self._record_completion(
             strategy=strategy or None,
             cache_hit=True,
             cache_layer=layer,
@@ -445,6 +617,8 @@ class AdaptiveEstimationConductor:
         if not eligibility.eligible:
             self.record_legacy(eligibility.reason)
             return await legacy()
+        if self._settings.langgraph_orchestration_enabled:
+            return await self._from_transcript_active(transcript, idempotency_key, deadline_at)
         key = None
         if idempotency_key and self._idempotency is not None:
             key = f"adaptive:{(await self.namespace())[:24]}:{idempotency_key}"
@@ -456,6 +630,32 @@ class AdaptiveEstimationConductor:
         if key is not None and outcome.cacheable:
             await self._idempotency.set(key, outcome.estimate)
         return outcome.estimate
+
+    async def _from_transcript_active(
+        self, transcript: str, idempotency_key: str | None, deadline_at: float
+    ) -> Estimate:
+        resolved = await within_deadline(effective_settings(self._settings), deadline_at)
+        async with request_settings(self._settings, resolved), self.retrieval_snapshot(deadline_at):
+            key = None
+            if idempotency_key and self._idempotency is not None:
+                key, estimate = await within_deadline(self._read_replay(idempotency_key), deadline_at)
+                if estimate is not None:
+                    self.record_cache_hit("idempotency")
+                    return estimate
+            outcome = await self.run(transcript, project=False, deadline_at=deadline_at)
+            if key is not None and outcome.cacheable and outcome.provenance is not None:
+                ensure_connected()
+                await self._idempotency.set_adaptive(key, outcome.estimate, outcome.provenance.model_dump(mode="json"))
+            return outcome.estimate
+
+    async def _read_replay(self, idempotency_key: str) -> tuple[str, Estimate | None]:
+        key = f"adaptive:{(await self.namespace())[:24]}:{idempotency_key}"
+        cached = await self._idempotency.get_adaptive(key)
+        if cached is None:
+            return key, None
+        estimate, provenance = cached
+        await self.usable_result("", provenance, replay=True)
+        return key, estimate
 
     def start_deadline(self) -> float:
         """Absolute deadline (event-loop time) of a request that starts NOW. Callers take it at the entry of the
@@ -476,11 +676,19 @@ class AdaptiveEstimationConductor:
         if deadline_at is not None:
             deadline = min(deadline, deadline_at)
         ctx = _Context()
+        terminal = _terminal.get()
+        if terminal is not None:
+            terminal.context = ctx
         try:
             async with asyncio.timeout_at(deadline):
-                outcome = await self._run(transcript, project, ctx, deadline)
+                if self._settings.langgraph_orchestration_enabled:
+                    async with request_settings(self._settings), self.retrieval_snapshot():
+                        outcome = await self._run(transcript, project, ctx, deadline)
+                else:
+                    outcome = await self._run(transcript, project, ctx, deadline)
         except asyncio.CancelledError:
-            logger.info("estimate_strategy_cancelled", strategy=ctx.strategy)
+            if terminal is None:
+                logger.info("estimate_strategy_cancelled", strategy=ctx.strategy)
             raise
         except TimeoutError:
             raise self._failed("timeout", ctx) from None
@@ -494,7 +702,7 @@ class AdaptiveEstimationConductor:
             raise self._failed(f"assembly_{exc.code}", ctx) from None
         except AgentConfigurationError:
             raise self._failed("agent_configuration", ctx) from None
-        except GraphFailure as exc:
+        except (GraphFailure, SelectionRejected) as exc:
             raise self._failed(f"graph_{exc.kind}", ctx) from None
         except StructuredOutputError:
             raise self._failed("graph_selection_invalid_output", ctx) from None
@@ -533,6 +741,9 @@ class AdaptiveEstimationConductor:
         return AdaptiveEstimationError(kind, ctx.usage(), ctx.strategy)
 
     def _log_failure(self, kind: str, ctx: _Context) -> None:
+        if (terminal := _terminal.get()) is not None:
+            terminal.failure_kind = kind
+            return
         logger.error(
             "estimate_strategy_failed",
             kind=kind,
@@ -541,8 +752,7 @@ class AdaptiveEstimationConductor:
         )
 
     def _log_completed(self, outcome: AdaptiveOutcome) -> None:
-        logger.info(
-            "estimate_strategy_completed",
+        self._record_completion(
             strategy=outcome.strategy,
             status=outcome.status,
             cache_hit=False,
@@ -557,6 +767,13 @@ class AdaptiveEstimationConductor:
             usage_by_stage={s.stage: s.as_log() for s in outcome.usage_by_stage},
             **outcome.agent,
         )
+
+    @staticmethod
+    def _record_completion(**attrs) -> None:
+        if (terminal := _terminal.get()) is not None:
+            terminal.result = attrs
+        else:
+            logger.info("estimate_strategy_completed", **attrs)
 
     async def _run(self, transcript: str, project: bool, ctx: _Context, deadline: float) -> AdaptiveOutcome:
         routed = await self._router.classify(transcript)
@@ -586,7 +803,26 @@ class AdaptiveEstimationConductor:
     async def _run_rag(self, transcript: str, routed: RouterOutcome, ctx: _Context, project: bool) -> AdaptiveOutcome:
         recorder = self._recorder(ctx, "rag_pipeline")
         rag = self._rag_factory(recorder)
-        run = await rag.estimate_with_evidence(transcript)
+        provenance = None
+        if self._settings.langgraph_orchestration_enabled:
+            destinations = self._rag_targets(await effective_settings(self._settings))
+            completions: list[Completion] = []
+            run = await rag.estimate_with_evidence(transcript, on_generation=completions.append)
+            if completions:
+                completion = completions[-1]
+                provider = completion.provider
+                effective_model = completion.sent_payload.get("model") or completion.model
+                options = {key: value for key, value in completion.sent_payload.items() if key != "model"}
+                origin = next((candidate for candidate in destinations
+                               if candidate.provider == provider and candidate.model == effective_model
+                               and (not options or candidate.options == options)), None)
+                if origin is not None:
+                    provenance = AdaptiveProvenance(
+                        strategy="rag", requested=destinations[0], effective=origin,
+                        reported_model=completion.model or None, usage=GenerationUsage.from_completion(completion),
+                    )
+        else:
+            run = await rag.estimate_with_evidence(transcript)
         estimate = run.estimate
         result = project_native(estimate, self._projection()) if project else None
         cacheable = (not result.out_of_scope) if result is not None else estimate.confidence != "insufficient"
@@ -599,6 +835,7 @@ class AdaptiveEstimationConductor:
             model=self._settings.generation_model or self._settings.effective_model(),
             classifier_model=routed.model,
             cacheable=cacheable,
+            provenance=provenance,
         )
 
     async def _run_agent(
@@ -613,6 +850,8 @@ class AdaptiveEstimationConductor:
         if self._settings.langgraph_orchestration_enabled:
             return await self._run_graph(transcript, routed, ctx, project)  # explicit engine: no fallback either way
         manifest = routed.manifest  # the router's validated manifest: never regenerated, never replaced
+        # Motor apagado (AC21): el juez conserva el registrador histórico por etapa; el observador separado del juez
+        # (`JudgeUsage`, T15) pertenece solo al grafo.
         validation = self._recorder(ctx, "validation")
         trace = AgentTrace()
         async with self._agent_session() as agent:
@@ -664,22 +903,41 @@ class AdaptiveEstimationConductor:
         nodes never call the classifier again. A failure is an `AdaptiveEstimationError`, never a manual-agent run."""
         if self._graph_engine is None:
             raise self._failed("graph_unavailable", ctx)
+        settings = await effective_settings(self._settings)
+        target = SelectionTarget.resolve(settings)
+        ctx.selection = SelectionUsage(target)
+        target.validate()
+        ctx.judge = JudgeUsage(
+            settings,
+            settings.hallucination_judge_model or settings.generation_model or settings.effective_model(),
+        )
         toggles = await self._rag_factory(self._generate).retrieval_toggles()
         quality = QualityParams(
             tolerance=toggles.hallucination_numeric_tolerance,
             use_judge=toggles.hallucination_gate_enabled,
-            judge_model=self._settings.hallucination_judge_model or self._settings.generation_model,
+            judge_model=settings.hallucination_judge_model or settings.generation_model,
         )
-        selection = self._recorder(ctx, "selection")
-        validation = self._recorder(ctx, "validation")
+        completion = None
+
+        async def selection(messages, accept=None, **options):
+            nonlocal completion
+            completion = await self._generate(messages, accept=accept, allow_fallback=False, sdk_retries=0, **options)
+            return completion
+
+        def searched(count: int) -> None:
+            ctx.graph_searches = count
+
         execution = await self._graph_engine.run(
             transcript,
             routed,
             # Explicit `store=False` on every OpenAI call of the engine (selection and judge).
             selection_generate=without_provider_storage(selection),
-            validation_generate=without_provider_storage(validation),
+            validation_generate=without_provider_storage(ctx.judge.observing(self._generate)),
             quality=quality,
-            request_id=structlog.contextvars.get_contextvars().get("request_id"),
+            selection_usage=ctx.selection,
+            on_search=searched,
+            judge_usage=ctx.judge,
+            request_id=structlog.contextvars.get_contextvars().get("server_request_id"),
         )
         ctx.graph_searches = execution.searches
         assembled, report = execution.assembled, execution.report
@@ -693,9 +951,15 @@ class AdaptiveEstimationConductor:
             estimate=effective,
             result=result,
             usage_by_stage=ctx.usage(),
-            model=self._settings.generation_model or self._settings.effective_model(),
+            model=target.model,
+            provider=target.provider,
             classifier_model=routed.model,
             cacheable=cacheable and complete,
+            provenance=AdaptiveProvenance(
+                strategy="agent", requested=self._selection_destination(target),
+                effective=self._selection_destination(target), reported_model=ctx.selection.reported_model,
+                usage=GenerationUsage.from_completion(completion),
+            ) if completion is not None else None,
             agent={
                 "engine": "langgraph",
                 "thread_id": execution.thread_id,

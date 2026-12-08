@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -47,7 +48,6 @@ def report() -> dict:
         "ESTIMATE_API_KEY": "probe-key",
         "LOGFIRE_TOKEN": "pylf_v1_fake_token_for_tests",  # present on purpose
         "LOGFIRE_EXPORT_ENABLED": "false",
-        "LOGFIRE_IGNORE_NO_CONFIG": "1",
     }
     env.pop("REDIS_URL", None)
     done = subprocess.run([sys.executable, str(PROBE)], capture_output=True, text=True, env=env, timeout=180, cwd=root)
@@ -57,7 +57,10 @@ def report() -> dict:
 
 
 def _by_request(report, rid):
-    return [s for s in report["spans"] if s["attributes"].get("request_id") == rid]
+    server_id = report["server_ids"].get(rid)
+    if server_id is None:
+        return []
+    return [s for s in report["spans"] if s["attributes"].get("request_id") == server_id]
 
 
 def _http(report, rid):
@@ -121,8 +124,8 @@ def test_trace06_graph_run_descends_from_the_http_span(report):
 
 
 def test_trace07_independent_requests_do_not_mix(report):
-    a = [s for s in report["spans"] if s["attributes"].get("request_id") == "req-a"]
-    b = [s for s in report["spans"] if s["attributes"].get("request_id") == "req-b"]
+    a = _by_request(report, "req-a")
+    b = _by_request(report, "req-b")
     assert {s["trace_id"] for s in a}.isdisjoint({s["trace_id"] for s in b})
     assert {s["attributes"]["thread_id"] for s in a}.isdisjoint({s["attributes"]["thread_id"] for s in b})
     assert len({s["attributes"]["thread_id"] for s in a}) == 1
@@ -130,8 +133,18 @@ def test_trace07_independent_requests_do_not_mix(report):
 
 def test_trace08_a_cache_hit_creates_no_execution(report):
     assert [s for s in _by_request(report, "req-d2") if s["name"].startswith("graph.")] == []
-    # the hit still has its HTTP span and creates no thread: 5 executions -> 5 threads
-    assert report["threads_in_checkpoints"] == 5
+    thread = {}
+    for rid in ("req-a", "req-b", "req-d1", "req-err", "req-cancel"):
+        (run,) = [s for s in _by_request(report, rid) if s["name"] == "graph.run"]
+        thread[rid] = run["attributes"]["thread_id"]
+    persisted = set(report["checkpoint_threads"])
+    finished = {thread[rid] for rid in ("req-a", "req-b", "req-d1", "req-err")}
+    # Every execution that ended without cancellation persisted its own thread, and the hit created none: no
+    # checkpoint belongs to a thread outside the effective executions. Per the OpenSpec contract (LG Cancelación),
+    # the cancelled run's technical checkpoints MAY be kept: LangGraph's async durability can leave its in-flight
+    # writes orphaned after cancellation, so its thread is the only one whose presence is not asserted.
+    assert persisted - {thread["req-cancel"]} == finished
+    assert report["threads_in_checkpoints"] == len(persisted)
 
 
 def test_trace09_errors_and_cancellations_expose_nothing_sensitive(report):
@@ -144,3 +157,17 @@ def test_trace09_errors_and_cancellations_expose_nothing_sensitive(report):
 
 def test_trace10_disabled_export_sends_nothing_even_with_a_token(report):
     assert report["send_to_logfire"] is False
+
+
+def test_s13r_uuid_of_the_service_is_shared_by_the_six_graph_spans(report):
+    for rid in ("req-a", "req-b", "req-d1"):
+        value = report["server_ids"][rid]
+        assert UUID(value).version == 4 and value != rid
+        spans = _by_request(report, rid)
+        assert sorted(s["name"] for s in spans if s["name"] != "graph.run") == sorted(
+            s["name"] for s in _by_request(report, "req-a") if s["name"].startswith("graph.node")
+        )
+        assert [s["name"] for s in spans].count("graph.run") == 1 and len(spans) == 6
+    assert len({report["server_ids"][rid] for rid in ("req-a", "req-b", "req-d1")}) == 3
+    client_ids = {"req-a", "req-b", "req-d1", "req-d2", "req-err", "req-cancel"}
+    assert not [s for s in report["spans"] if s["attributes"].get("request_id") in client_ids]

@@ -26,7 +26,7 @@ import re
 import structlog
 
 from app.config import Settings
-from app.foundation.llm.runtime_config import RetrievalToggles, RuntimeRetrievalConfig
+from app.foundation.llm.runtime_config import RetrievalToggles, RuntimeRetrievalConfig, effective_retrieval
 from app.generation.agentic.estimation_tools import (
     BUDGET_COMPONENT_CHUNK_TYPE,
     MAX_LISTED_SECTORS,
@@ -71,9 +71,7 @@ class BudgetReferenceSearcher:
         self._runtime_retrieval = runtime_retrieval
 
     async def _toggles(self) -> RetrievalToggles:
-        if self._runtime_retrieval is None:
-            return RetrievalToggles.from_settings(self._settings)
-        return await self._runtime_retrieval.effective()
+        return await effective_retrieval(self._settings, self._runtime_retrieval)
 
     async def available_sectors(self) -> tuple[str, ...]:
         """Sectors of the budget components in the corpus, from the same table the filter runs on."""

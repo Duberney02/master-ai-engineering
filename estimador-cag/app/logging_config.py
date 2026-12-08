@@ -95,6 +95,21 @@ SAFE_FIELDS = frozenset(
         "thread_id",
         "graph_status",
         "node",
+        "server_request_id",
+        "cache_layer",
+        "eligibility_reason",
+        "kind",
+        "status",
+        "classifier_model",
+        "cached_tokens",
+        "reasoning_tokens",
+        "usage_by_stage",
+        "iterations",
+        "tool_calls",
+        "stopped_reason",
+        "store",
+        "resource",
+        "cleanup_status",
     }
 )
 

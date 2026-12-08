@@ -8,6 +8,7 @@ pipeline del LLM. Dos backends tras el mismo contrato (`get` / `set`):
 * **Memoria del proceso** en otro caso, con caducidad manual: la funcionalidad sirve en pruebas y en desarrollo.
 """
 
+import json
 import time
 from collections.abc import Callable
 
@@ -48,7 +49,27 @@ class IdempotencyStore:
             return None
 
     async def set(self, key: str, estimate: Estimate) -> None:
-        raw = estimate.model_dump_json()
+        await self._set_raw(key, estimate.model_dump_json())
+
+    async def get_adaptive(self, key: str) -> tuple[Estimate, object] | None:
+        raw = await self._get_raw(key)
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+            if not isinstance(value, dict):
+                return None
+            if "estimate" not in value:
+                return Estimate.model_validate(value), None
+            return Estimate.model_validate(value["estimate"]), value.get("provenance")
+        except ValueError:
+            logger.warning("idempotency_entry_invalid")
+            return None
+
+    async def set_adaptive(self, key: str, estimate: Estimate, provenance: dict) -> None:
+        await self._set_raw(key, json.dumps({"estimate": estimate.model_dump(mode="json"), "provenance": provenance}))
+
+    async def _set_raw(self, key: str, raw: str) -> None:
         if self._redis_factory is not None:
             try:
                 async with self._redis_factory() as client:

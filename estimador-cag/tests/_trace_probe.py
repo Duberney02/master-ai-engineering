@@ -22,6 +22,7 @@ obs.EXTRA_SPAN_PROCESSORS.append(SimpleSpanProcessor(exporter))
 import httpx  # noqa: E402
 import logfire  # noqa: E402
 import psycopg  # noqa: E402
+import structlog  # noqa: E402
 
 from app import dependencies  # noqa: E402
 from app.foundation.persistence.checkpoints import psycopg_dsn  # noqa: E402
@@ -49,11 +50,25 @@ class Blocking(SelectionGenerator):
 async def main() -> None:
     url = os.environ["TEST_DATABASE_URL"]
     async with asgi_lifespan(app):  # real lifespan through the ASGI protocol: opens the pool/checkpointer, closes them
-        saver = dependencies._checkpoint_resources.saver
-        holder: dict = {"h": GraphHarness(checkpointer=saver)}
+        saver = app.state.graph_runtime.resources.saver
+        server_ids = {}
+
+        def harness(selector=None):
+            item = GraphHarness(checkpointer=saver, selector=selector)
+            original = item.conductor.run
+
+            async def run(*args, **kwargs):
+                context = structlog.contextvars.get_contextvars()
+                server_ids[context["request_id"]] = context.get("server_request_id", context["request_id"])
+                return await original(*args, **kwargs)
+
+            item.conductor.run = run
+            return item
+
+        holder: dict = {"h": harness()}
         app.dependency_overrides[dependencies.get_adaptive_conductor] = lambda: holder["h"].conductor
         app.dependency_overrides[dependencies.get_grounded_estimator] = lambda: object()
-        out: dict = {"statuses": {}}
+        out: dict = {"statuses": {}, "server_ids": server_ids}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://probe") as client:
 
             async def post(rid: str, transcript: str, key: str | None = None):
@@ -61,15 +76,16 @@ async def main() -> None:
                 r = await client.post(
                     "/v1/estimate/from-transcript", json=body, headers={**HEADERS, "X-Request-ID": rid}
                 )
+                assert r.headers["X-Request-ID"] == rid
                 out["statuses"][rid] = r.status_code
 
             await post("req-a", TRANSCRIPT * 2)
             await post("req-b", TRANSCRIPT * 2 + " second")
             await post("req-d1", TRANSCRIPT * 2 + " idem", key="k-idem")
             await post("req-d2", TRANSCRIPT * 2 + " idem", key="k-idem")  # idempotency hit: no execution
-            holder["h"] = GraphHarness(checkpointer=saver, selector=Leaky())
+            holder["h"] = harness(Leaky())
             await post("req-err", TRANSCRIPT * 2 + " error")
-            holder["h"] = GraphHarness(checkpointer=saver, selector=Blocking())
+            holder["h"] = harness(Blocking())
             task = asyncio.create_task(post("req-cancel", TRANSCRIPT * 2 + " cancel"))
             await Blocking.started.wait()
             task.cancel()
@@ -79,8 +95,10 @@ async def main() -> None:
                 out["statuses"]["req-cancel"] = "cancelled"
         out["threads_in_checkpoints"] = 0
         async with await psycopg.AsyncConnection.connect(psycopg_dsn(url), autocommit=True) as conn:
-            cur = await conn.execute("select count(distinct thread_id) from checkpoints")
-            out["threads_in_checkpoints"] = (await cur.fetchone())[0]
+            # Una sola lectura: el recuento se deriva de la misma colección y no puede divergir de ella.
+            cur = await conn.execute("select distinct thread_id from checkpoints")
+            out["checkpoint_threads"] = sorted(row[0] for row in await cur.fetchall())
+            out["threads_in_checkpoints"] = len(out["checkpoint_threads"])
     spans = exporter.get_finished_spans()
     out["send_to_logfire"] = bool(logfire.DEFAULT_LOGFIRE_INSTANCE.config.send_to_logfire)
     out["spans"] = [

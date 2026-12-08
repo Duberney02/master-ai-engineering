@@ -22,7 +22,10 @@ def resolve_request_id(value: str | None) -> str:
 async def request_id_middleware(request: Request, call_next):
     request_id = resolve_request_id(request.headers.get(REQUEST_ID_HEADER))
     request.state.request_id = request_id
-    with structlog.contextvars.bound_contextvars(request_id=request_id):
+    identifiers = {"request_id": request_id}
+    if getattr(request.app.state, "langgraph_telemetry", False):
+        identifiers["server_request_id"] = str(uuid4())
+    with structlog.contextvars.bound_contextvars(**identifiers):
         response = await call_next(request)
     response.headers[REQUEST_ID_HEADER] = request_id
     return response

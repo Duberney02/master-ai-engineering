@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.disconnect import complete_while_connected
 from app.dependencies import get_history, get_pipeline
+from app.domain.adaptive_estimation import ensure_connected, strategy_terminal
 from app.domain.history import EstimationHistory
 from app.domain.pipeline import EstimationPipeline, PipelineOutcome
 from app.domain.schemas import (
@@ -46,6 +47,11 @@ def _log_completed(outcome: PipelineOutcome, streamed: bool) -> None:
     )
 
 
+def _adaptive_terminal_enabled(pipeline) -> bool:
+    """Los dobles históricos pueden no exponer `settings`; en ese caso mantienen el camino apagado."""
+    return bool(getattr(getattr(pipeline, "settings", None), "langgraph_orchestration_enabled", False))
+
+
 @router.post(
     "/estimate",
     response_model=EstimationResponse,
@@ -61,7 +67,9 @@ async def estimate(
     async def complete() -> EstimationResponse:
         requested_at = datetime.now(timezone.utc)
         outcome = await pipeline.run(request, prompt_version)
+        ensure_connected()
         estimation_id = await history.save(request, outcome, requested_at)
+        ensure_connected()
         _log_completed(outcome, streamed=False)
         return EstimationResponse(
             result=outcome.result,
@@ -72,7 +80,8 @@ async def estimate(
             metrics=outcome.metrics(),
         )
 
-    return await complete_while_connected(connection, complete())
+    with strategy_terminal(_adaptive_terminal_enabled(pipeline)):
+        return await complete_while_connected(connection, complete())
 
 
 def _event(name: str, data: dict) -> str:
@@ -104,12 +113,17 @@ async def estimate_stream(
 
     async def events():
         try:
-            requested_at = datetime.now(timezone.utc)
-            outcome = await pipeline.run(request, prompt_version, input_checked=True)
-            estimation_id = await history.save(request, outcome, requested_at)
-            _log_completed(outcome, streamed=True)
-            yield _event("result", outcome.result.model_dump(mode="json"))
-            yield _event("metadata", _metadata(outcome, estimation_id).model_dump(mode="json"))
+            with strategy_terminal(_adaptive_terminal_enabled(pipeline)):
+                requested_at = datetime.now(timezone.utc)
+                outcome = await pipeline.run(request, prompt_version, input_checked=True)
+                ensure_connected()
+                estimation_id = await history.save(request, outcome, requested_at)
+                ensure_connected()
+                _log_completed(outcome, streamed=True)
+                result_event = _event("result", outcome.result.model_dump(mode="json"))
+                metadata_event = _event("metadata", _metadata(outcome, estimation_id).model_dump(mode="json"))
+            yield result_event
+            yield metadata_event
             yield _event("done", {"status": "complete"})
         except HTTPException as exc:
             # Los detalles provienen del mapeo saneado de errores del proveedor.

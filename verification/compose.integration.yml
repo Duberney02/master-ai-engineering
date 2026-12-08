@@ -19,7 +19,7 @@ services:
     networks: [integration]
 
   # Upstream Python con barreras: FastAPI real con proveedor, escritura y respuesta retenibles.
-  integration-fixture:
+  integration-fixture: &python-fixture
     image: ${VERIFY_API_IMAGE:-estimador-cag:test}
     pull_policy: never
     working_dir: /app
@@ -28,11 +28,12 @@ services:
         source: ./estimador-cag
         target: /app
         read_only: true
+      - /dev/null:/app/.env:ro
       - type: bind
         source: ./.verification/cache/cl100k_base.tiktoken
         target: /opt/tiktoken-cache/9b5ad71b2ce5302211f9c61530b329a4922fc6a4
         read_only: true
-    environment:
+    environment: &fixture-env
       LLM_PROVIDER: openai
       OPENAI_API_KEY: sk-test-dummy
       TIKTOKEN_CACHE_DIR: /opt/tiktoken-cache
@@ -48,6 +49,30 @@ services:
       api-db:
         condition: service_healthy
     networks: [integration]
+
+  integration-redis:
+    image: redis/redis-stack-server:latest
+    pull_policy: never
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--protected-mode", "no"]
+    tmpfs: [/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks: [integration]
+
+  integration-s13-fixture:
+    <<: *python-fixture
+    environment:
+      <<: *fixture-env
+      S13_INTEGRATION_ACTIVE: "1"
+      REDIS_URL: redis://integration-redis:6379/0
+    depends_on:
+      api-db:
+        condition: service_healthy
+      integration-redis:
+        condition: service_healthy
 
   # Cancelación REST, SSE y del Chunking Lab desde Go hasta Python real.
   go-integration-test:
@@ -72,6 +97,13 @@ services:
         condition: service_healthy
     entrypoint: ["go", "test", "-p", "1", "-count=1", "-v"]
     command: ["./internal/web", "-run", "^Test(SSE|REST|Lab)CancellationThroughPython$"]
+    networks: [integration]
+
+  web-test:
+    environment:
+      GOTOOLCHAIN: local
+      GOPROXY: "off"
+      GOSUMDB: "off"
     networks: [integration]
 
   # Matriz de paridad: comprueba que cada prueba nombrada existe y pasó en los resultados reales (sin red).

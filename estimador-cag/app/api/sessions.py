@@ -15,6 +15,7 @@ from pydantic import TypeAdapter, ValidationError
 from app.api.disconnect import complete_while_connected
 from app.dependencies import get_actor_critic_boss, get_history, get_session_estimation_service, get_session_store
 from app.domain.acb import ActorCriticBoss
+from app.domain.adaptive_estimation import ensure_connected, strategy_terminal
 from app.domain.audience import Audience
 from app.domain.history import EstimationHistory
 from app.domain.schemas import (
@@ -279,11 +280,14 @@ async def estimate_in_session(
         result = await service.estimate(
             session, request, prompt_version or service.settings.conversation_prompt_version, audience
         )
+        ensure_connected()
         store.touch(session)
         estimation_id = await _save(history, session, request, result, requested_at)
+        ensure_connected()
         return SessionEstimationResponse(**_response_fields(session, result, estimation_id))
 
-    return await complete_while_connected(connection, complete())
+    with strategy_terminal(service.settings.langgraph_orchestration_enabled):
+        return await complete_while_connected(connection, complete())
 
 
 @router.post(

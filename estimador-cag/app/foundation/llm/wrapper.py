@@ -3,6 +3,8 @@
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 import structlog
 from fastapi import HTTPException
@@ -102,9 +104,18 @@ class Completion(BaseModel):
     estimated_cost_usd: float | None = None
     request_cost_usd: float | None = None
     # Parámetros que el adaptador envió de verdad al SDK en el intento que respondió (modelo, muestreo, límites de
-    # salida, pensamiento…; sin el contenido). No se guardan en la caché: describen ESTA ejecución (un acierto los deja
-    # vacíos).
+    # salida, pensamiento…; sin el contenido). Fuera del volcado general; la caché de completions los guarda junto al
+    # modelo reportado para que un acierto local conserve el destino solicitado (H3).
     sent_payload: dict = Field(default_factory=dict, exclude=True)
+
+
+@dataclass(frozen=True)
+class CompletionCachePolicy:
+    scope: str
+    allow_write: Callable[[], bool]
+
+
+completion_cache_policy: ContextVar[CompletionCachePolicy | None] = ContextVar("completion_cache_policy", default=None)
 
 
 def total_cost(values: list[float | None]) -> float | None:
@@ -140,6 +151,8 @@ class LLMWrapper:
         thinking_budget: int | None,
         allow_fallback: bool,
         store: bool | None = None,
+        *,
+        cache_scope: str | None = None,
     ) -> str:
         # Cada destino lleva las opciones que RECIBE su SDK, con independencia del proveedor configurado: un GPT bajo
         # `LLM_PROVIDER=anthropic` o un fallback de OpenAI tras un primario de Claude reciben temperatura y esfuerzo.
@@ -157,6 +170,8 @@ class LLMWrapper:
         # `thinking_budget` solo cuenta dentro de los destinos Anthropic que lo reciben (`anthropic_request_options`):
         # un destino OpenAI no lo envía y no debe separar claves de payloads equivalentes.
         payload: dict = {"system": system, "user": user, "targets": targets}
+        if cache_scope is not None:
+            payload["cache_scope"] = cache_scope
         # Namespace propio y versionado: la clave de la base (`estimation:v1:`) no distinguía las opciones del destino
         # real en varias configuraciones, así que sus entradas quedan inalcanzables (no se borran de Redis: caducan).
         return COMPLETION_NAMESPACE + digest(payload)
@@ -233,14 +248,19 @@ class LLMWrapper:
         result: Completion,
         started: float,
         accept: Callable[[str], bool] | None = None,
+        cache_policy: CompletionCachePolicy | None = None,
     ) -> Completion:
         result.latency_ms = int((time.monotonic() - started) * 1000)
         result.estimated_cost_usd = estimate_cost(self.settings, result)
         result.request_cost_usd = result.estimated_cost_usd
         # Validar antes de cachear: una respuesta que el llamador rechaza no se almacena, para que
         # un reintento con el mismo prompt vuelva a invocar al proveedor.
-        if self._cacheable(result) and self._accepted(accept, result.text):
-            await self.cache.set(key, result.model_dump())
+        if (
+            self._cacheable(result)
+            and (cache_policy is None or cache_policy.allow_write())
+            and self._accepted(accept, result.text)
+        ):
+            await self.cache.set(key, {**result.model_dump(), "sent_payload": result.sent_payload})
         logger.info(
             "llm_completed",
             provider=result.provider,
@@ -268,7 +288,11 @@ class LLMWrapper:
     ) -> Completion:
         targets = list(self.targets(model, allow_fallback))
         self._ensure_target(*targets[0])
-        key = self.key(system, user, model, max_tokens, thinking_budget, allow_fallback, store)
+        policy = completion_cache_policy.get()
+        key = self.key(
+            system, user, model, max_tokens, thinking_budget, allow_fallback, store,
+            cache_scope=policy.scope if policy else None,
+        )
         cached = await self._cached(key, accept)
         if cached is not None:
             return cached
@@ -279,7 +303,7 @@ class LLMWrapper:
                     self._ensure_target(provider, target_model)  # fallback alcanzado por un fallo transitorio
                 result = await call(provider, target_model)
                 result.provider = provider
-                return await self._finish(key, result, started, accept)
+                return await self._finish(key, result, started, accept, policy)
             except ProviderFailure as exc:
                 if not exc.retryable or index == len(targets) - 1:
                     raise

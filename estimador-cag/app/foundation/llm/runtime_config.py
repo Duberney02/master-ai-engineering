@@ -18,7 +18,7 @@ final: un borrador y su crítica, o una estimación y su caché, nunca mezclan d
 de la siguiente solicitud; las que están en vuelo terminan con el modelo con el que empezaron.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -282,6 +282,33 @@ class RetrievalToggles:
     @classmethod
     def from_settings(cls, settings: Settings) -> "RetrievalToggles":
         return cls(**{name: getattr(settings, knob.setting) for name, knob in RETRIEVAL_KNOBS.items()})
+
+
+_pinned_retrieval: ContextVar[RetrievalToggles | None] = ContextVar("pinned_retrieval", default=None)
+
+
+async def effective_retrieval(
+    settings: Settings, runtime: "RuntimeRetrievalConfig | None"
+) -> RetrievalToggles:
+    pinned = _pinned_retrieval.get()
+    if pinned is not None:
+        return pinned
+    if runtime is None:
+        return RetrievalToggles.from_settings(settings)
+    return await runtime.effective()
+
+
+@asynccontextmanager
+async def request_retrieval(resolve: Callable[[], Awaitable[RetrievalToggles]]) -> AsyncIterator[None]:
+    """Fija recuperación y calidad para todas las fases del recorrido adaptativo activo."""
+    if _pinned_retrieval.get() is not None:
+        yield
+        return
+    token = _pinned_retrieval.set(await resolve())
+    try:
+        yield
+    finally:
+        _pinned_retrieval.reset(token)
 
 
 class RuntimeRetrievalConfig:

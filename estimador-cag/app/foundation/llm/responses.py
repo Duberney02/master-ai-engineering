@@ -119,8 +119,13 @@ def build_request(
     reasoning_summary: ReasoningSummary | None = "auto",
     max_output_tokens: int | None = None,
     text_format: dict | None = None,
+    include: Sequence[str] | None = None,
 ) -> dict:
-    """Pure builder of the keyword arguments for `responses.create` (no timeout: the client owns it)."""
+    """Pure builder of the keyword arguments for `responses.create` (no timeout: the client owns it).
+
+    `include` is additive: omitted (the default) the payload is exactly the historical one. Session 13 – Refined asks
+    for `reasoning.encrypted_content` with `store=False` to carry the context of a continuation locally.
+    """
     if not model:
         raise ResponsesRequestError("model is required")
     if previous_response_id and not store:
@@ -147,6 +152,8 @@ def build_request(
         request["max_output_tokens"] = max_output_tokens
     if text_format is not None:
         request["text"] = text_format
+    if include:
+        request["include"] = list(include)
     return request
 
 
@@ -253,7 +260,14 @@ class ResponsesClient:
     `max_retries` defaults to 0: the agent's call, token and cost limits assume that each `create` is one billable
     call, and an SDK retry could bill a request twice. A caller that wants retries decides it explicitly.
     A client injected by the caller (tests) is not closed here.
+
+    `supports_local_continuation`: this adapter forwards `include` and the full list of input items unchanged, so a
+    caller can continue a run with `store=False` and without `previous_response_id` (Session 13 – Refined). An adapter
+    without this attribute set to True is treated as incompatible and receives no call in that mode. It describes the
+    ADAPTER only: each destination model also needs positive support in the F10 registry (`lifecycle.supports`).
     """
+
+    supports_local_continuation = True
 
     def __init__(self, settings: Settings, *, client: Any | None = None, max_retries: int = 0):
         self._settings = settings

@@ -24,9 +24,15 @@ import statistics
 from dataclasses import dataclass
 
 import structlog
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
-from app.foundation.llm.runtime_config import RetrievalToggles, RuntimeRetrievalConfig
+from app.foundation.llm.runtime_config import (
+    GenerationTarget,
+    RetrievalToggles,
+    RuntimeRetrievalConfig,
+    effective_settings,
+)
 from app.foundation.llm.structured import Generator
 from app.generation.rag.quality.synthesis import synthesize_range
 from app.generation.rag.retriever import ChunkRetriever, RetrievalFilters
@@ -122,6 +128,30 @@ def estimate_from_chunks(module: str, name: str, chunks: list[RetrievedChunk]) -
     )
 
 
+class TaskHoursOptions(BaseModel):
+    """Configuración efectiva de la estimación por tarea, resuelta UNA vez (SR-D04, Session 13 – Refined).
+
+    Serializable (cabe en un checkpoint) e inmutable: fija recuperación (top_k, umbral, modo y reranking) y síntesis
+    (habilitación, umbral de contradicción y modelo). Los nombres de los campos de recuperación coinciden con los de
+    `RetrievalToggles`, de modo que el buscador de recuperación selectiva acepta cualquiera de los dos.
+
+    `synthesis_target` (A01-R2 H05) congela el destino efectivo de la síntesis y sus opciones de generación, también
+    con `synthesis_model=None` (hereda el primario efectivo en el momento del snapshot). Solo Refined lo fija
+    (`resolve_options(pin_synthesis=True)`); `None` conserva la resolución histórica en cada llamada.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task_hours_top_k: int = Field(ge=1)
+    task_hours_distance_threshold: float = Field(ge=0)
+    search_mode: str
+    rerank: bool
+    synthesis_enabled: bool
+    synthesis_contradiction_threshold: float = Field(ge=0)
+    synthesis_model: str | None = None
+    synthesis_target: GenerationTarget | None = None
+
+
 class TaskHoursEstimator:
     """Horas por tarea con el recuperador y los parámetros de runtime (`task_hours_*`, modo de búsqueda y rerank)."""
 
@@ -143,6 +173,64 @@ class TaskHoursEstimator:
         if self._runtime_retrieval is None:
             return RetrievalToggles.from_settings(self.settings)
         return await self._runtime_retrieval.effective()
+
+    async def resolve_options(
+        self, *, top_k: int | None = None, distance_threshold: float | None = None, pin_synthesis: bool = False
+    ) -> TaskHoursOptions:
+        """Resuelve una sola vez la configuración efectiva (overrides de runtime incluidos) en un snapshot.
+
+        `pin_synthesis=True` (Refined) congela además el destino efectivo de la síntesis si está habilitada. Por
+        defecto (`estimate_all` y demás consumidores históricos) el snapshot no lo fija y la síntesis resuelve su
+        destino como siempre."""
+        toggles = await self._toggles()
+        target = None
+        if pin_synthesis and toggles.synthesis_enabled:
+            target = GenerationTarget.resolve(await effective_settings(self.settings), self.settings.synthesis_model)
+        return TaskHoursOptions(
+            task_hours_top_k=top_k if top_k is not None else toggles.task_hours_top_k,
+            task_hours_distance_threshold=(
+                distance_threshold if distance_threshold is not None else toggles.task_hours_distance_threshold
+            ),
+            search_mode=toggles.search_mode,
+            rerank=toggles.rerank,
+            synthesis_enabled=toggles.synthesis_enabled,
+            synthesis_contradiction_threshold=toggles.synthesis_contradiction_threshold,
+            synthesis_model=self.settings.synthesis_model,
+            synthesis_target=target,
+        )
+
+    async def _search(
+        self, module: str, name: str, description: str | None, options: TaskHoursOptions
+    ) -> TaskHoursEstimate:
+        return await self.estimate_one(
+            module,
+            name,
+            description,
+            top_k=options.task_hours_top_k,
+            distance_threshold=options.task_hours_distance_threshold,
+            search_mode=options.search_mode,
+            rerank=options.rerank,
+        )
+
+    async def _synthesize(self, estimate: TaskHoursEstimate, options: TaskHoursOptions) -> TaskHoursEstimate:
+        return await synthesize_range(
+            estimate,
+            threshold=options.synthesis_contradiction_threshold,
+            generate=self._generate,
+            model=options.synthesis_model,
+            target=options.synthesis_target,
+        )
+
+    async def estimate_task(
+        self, module: str, name: str, description: str | None, options: TaskHoursOptions
+    ) -> TaskHoursEstimate:
+        """Horas de UNA tarea con un snapshot ya resuelto: búsqueda (con reranking si procede) y, si la síntesis está
+        habilitada, rango ante contradicción. Es la misma operación por tarea que compone `estimate_all`; los errores
+        de recuperación se propagan igual (`EmbedderUnavailableError`, `RetrievalError`)."""
+        estimate = await self._search(module, name, description, options)
+        if options.synthesis_enabled:
+            estimate = await self._synthesize(estimate, options)
+        return estimate
 
     async def estimate_one(
         self,
@@ -179,36 +267,21 @@ class TaskHoursEstimator:
 
         Lanza `EmbedderUnavailableError` o `RetrievalError` (la API los traduce a un 502 genérico).
         """
-        toggles = await self._toggles()
-        k = top_k if top_k is not None else toggles.task_hours_top_k
-        threshold = distance_threshold if distance_threshold is not None else toggles.task_hours_distance_threshold
+        options = await self.resolve_options(top_k=top_k, distance_threshold=distance_threshold)
         semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
 
         async def one(module: str, name: str, description: str | None) -> TaskHoursEstimate:
             async with semaphore:
-                return await self.estimate_one(
-                    module,
-                    name,
-                    description,
-                    top_k=k,
-                    distance_threshold=threshold,
-                    search_mode=toggles.search_mode,
-                    rerank=toggles.rerank,
-                )
+                return await self._search(module, name, description, options)
 
         estimates = await asyncio.gather(
             *(one(module.name, task.name, task.description) for module in modules for task in module.tasks)
         )
-        if toggles.synthesis_enabled:
+        if options.synthesis_enabled:
 
             async def synthesize(estimate: TaskHoursEstimate) -> TaskHoursEstimate:
                 async with semaphore:
-                    return await synthesize_range(
-                        estimate,
-                        threshold=toggles.synthesis_contradiction_threshold,
-                        generate=self._generate,
-                        model=self.settings.synthesis_model,
-                    )
+                    return await self._synthesize(estimate, options)
 
             estimates = await asyncio.gather(*(synthesize(estimate) for estimate in estimates))
         matched = sum(1 for estimate in estimates if estimate.has_match)
@@ -217,10 +290,10 @@ class TaskHoursEstimator:
             tasks=len(estimates),
             matched=matched,
             flagged=len(estimates) - matched,
-            top_k=k,
-            distance_threshold=threshold,
-            search_mode=toggles.search_mode,
-            rerank=toggles.rerank,
+            top_k=options.task_hours_top_k,
+            distance_threshold=options.task_hours_distance_threshold,
+            search_mode=options.search_mode,
+            rerank=options.rerank,
             ranged=sum(1 for estimate in estimates if estimate.hours_range is not None),
         )
         return TaskHoursResult(tasks=list(estimates))

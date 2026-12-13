@@ -12,6 +12,7 @@ añade un `hours_range` con un motivo, SIN cambiar la cifra puntual.
 import structlog
 from pydantic import BaseModel, Field
 
+from app.foundation.llm.runtime_config import GenerationTarget
 from app.foundation.llm.structured import Generator, generate_structured
 from app.foundation.prompts.loader import render_rag_template
 from app.generation.rag.schemas import HoursRange, TaskHoursEstimate
@@ -44,9 +45,17 @@ def template_reason(estimate: TaskHoursEstimate, low: float, high: float) -> str
 
 
 async def synthesize_range(
-    estimate: TaskHoursEstimate, *, threshold: float, generate: Generator | None, model: str | None = None
+    estimate: TaskHoursEstimate,
+    *,
+    threshold: float,
+    generate: Generator | None,
+    model: str | None = None,
+    target: GenerationTarget | None = None,
 ) -> TaskHoursEstimate:
-    """La estimación con `hours_range` si sus vecinos se contradicen; si no, la misma estimación sin tocar."""
+    """La estimación con `hours_range` si sus vecinos se contradicen; si no, la misma estimación sin tocar.
+
+    `target` (Refined, A01-R2 H05) es el destino congelado del snapshot y se entrega tal cual al generador en lugar de
+    `model`. Omitido, las opciones enviadas son las históricas."""
     if not is_contradictory(estimate, threshold):
         return estimate
     low, high = deterministic_bounds(estimate)
@@ -70,7 +79,9 @@ async def synthesize_range(
             },
         ]
         options: dict = {"max_tokens": _MAX_TOKENS}
-        if model:
+        if target is not None:
+            options["target"] = target
+        elif model:
             options["model"] = model
         try:
             result, _ = await generate_structured(generate, messages, RangeReason, **options)

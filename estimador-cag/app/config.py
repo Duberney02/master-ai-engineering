@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _OPENAI_DEFAULT = "gpt-4o-mini"
+# Valores admitidos de `reasoning_effort` (`LLM_REASONING_EFFORT` y el esfuerzo por llamada de Refined).
+ReasoningEffortSetting = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 _ANTHROPIC_DEFAULT = "claude-haiku-4-5"
 
 
@@ -46,7 +48,7 @@ class Settings(BaseSettings):
     # Completions (p. ej. `none` evita que los tokens de razonamiento consuman `max_completion_tokens`).
     # No hay detección por nombre de modelo: es configuración explícita.
     llm_send_temperature: bool = True
-    llm_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    llm_reasoning_effort: ReasoningEffortSetting | None = None
     fallback_provider: Literal["openai", "anthropic"] | None = None
     fallback_model: str | None = None
     redis_url: str | None = None

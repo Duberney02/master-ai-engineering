@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import get_args
 
 import structlog
 from anthropic import (
@@ -52,15 +53,16 @@ from openai import (
     RateLimitError as OpenAIRateLimit,
 )
 
-from app.config import Settings, get_settings
+from app.config import ReasoningEffortSetting, Settings, get_settings
 from app.domain.schemas.estimation import DEFAULT_NUM_EXAMPLES, Phase, PreprocessingMode
 from app.foundation.llm.attempt import current_attempt
-from app.foundation.llm.runtime_config import effective_settings
+from app.foundation.llm.runtime_config import GenerationTarget, effective_settings
 from app.foundation.llm.wrapper import Completion as _Completion
 from app.foundation.llm.wrapper import (
     LLMWrapper,
     ProviderFailure,
     anthropic_request_options,
+    ensure_explicit_effort,
     openai_output_options,
     openai_request_options,
     total_cost,
@@ -73,6 +75,8 @@ logger = structlog.get_logger(__name__)
 # (comportamiento previo). En OpenAI, sin límite explícito se usa el del proveedor.
 # La extracción de requisitos es una tarea corta y acotada.
 EXTRACTION_MAX_TOKENS = 2000
+# Valores de `reasoning_effort` que admite la configuración (`Settings.llm_reasoning_effort`).
+REASONING_EFFORTS = frozenset(get_args(ReasoningEffortSetting))
 
 # Mensaje de usuario único (texto) o conversación completa sin el system prompt: `[{role, content}]`.
 Turns = str | list[dict[str, str]]
@@ -514,18 +518,40 @@ async def generate_from_messages(
     store: bool | None = None,
     allow_fallback: bool = True,
     sdk_retries: int | None = None,
+    reasoning_effort: str | None = None,
+    target: GenerationTarget | None = None,
 ) -> _Completion:
     """Como `generate_from_prompts` para una conversación: `messages` empieza por el mensaje `system`
     y sigue con los turnos `user`/`assistant` (el último, del usuario). Misma política de proveedor.
-    `model` fija el modelo de la tarea; sin él se usa el modelo efectivo global."""
+    `model` fija el modelo de la tarea; sin él se usa el modelo efectivo global.
+
+    `reasoning_effort` (opcional, Refined) sustituye `LLM_REASONING_EFFORT` solo en esta llamada. Recorre el mismo
+    camino que la opción global: clave de caché, comprobación F10 del destino ANTES de leer la caché o llamar, y
+    payload de OpenAI. Omitido (`None`), la llamada es idéntica a la histórica. Explícito, TODOS los destinos de la
+    cadena (fallback incluido) deben recibirlo y admitirlo antes de leer la caché o llamar (`ensure_explicit_effort`).
+
+    `target` (opcional, Refined) es un destino efectivo ya congelado (`GenerationTarget`): sustituye proveedor, modelo,
+    temperatura, esfuerzo y fallback de los overrides vigentes, de modo que una reanudación no cambia de destino.
+    Omitido, la llamada es idéntica a la histórica."""
     if len(messages) < 2 or messages[0].get("role") != "system":
         raise ValueError("messages must start with a system message followed by at least one turn")
+    if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORTS:
+        raise ValueError("unsupported reasoning_effort")
     settings = await effective_settings(get_settings())
+    if target is not None:
+        if model is not None and model != target.model:
+            raise ValueError("model and target disagree")
+        settings = target.apply(settings)
+        model = target.model
+    chosen = model or settings.effective_model()
+    if reasoning_effort is not None:
+        settings = settings.model_copy(update={"llm_reasoning_effort": reasoning_effort})
+        ensure_explicit_effort(settings, chosen, allow_fallback)  # A01-R2 H03: antes de la caché y del SDK
     return await _complete(
         settings,
         messages[0]["content"],
         messages[1:],
-        model or settings.effective_model(),
+        chosen,
         max_tokens=max_tokens,
         accept=accept,
         store=store,

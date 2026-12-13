@@ -8,7 +8,9 @@ Todo es local: sin red, sin sondas al proveedor, sin catálogos remotos. La fech
 (la fecha efectiva ya cuenta como retirado); las pruebas fijan `utc_today`.
 
 Usos (`use`): `text` (Chat Completions / Messages), `structured_output` (Structured Outputs nativo del chunker
-proposicional) y `responses` (Responses API del agente).
+proposicional) y `responses` (Responses API del agente). `responses_local_continuation` (Session 13 – Refined) es la
+continuación local de la Responses API (`store=False`, sin `previous_response_id`, con `reasoning.encrypted_content`):
+exige soporte POSITIVO (`supports`), no la mera ausencia de objeciones. Ningún modelo real lo tiene acreditado.
 """
 
 from __future__ import annotations
@@ -191,6 +193,29 @@ def problem(
         hint = " (configura LLM_SEND_TEMPERATURE=false)" if rejected[0] == "temperature" else ""
         return f"El modelo '{model}' no admite el parámetro '{rejected[0]}'{hint}."
     return None
+
+
+# Continuación local de la Responses API (A01-R2 H04). Solo una entrada con este uso en `verified_uses`, acreditado con
+# el proveedor real, la habilita: las pruebas con fakes registran IDs ficticios y nunca acreditan modelos reales.
+LOCAL_CONTINUATION = "responses_local_continuation"
+
+
+def supports(
+    provider: str,
+    model: str | None,
+    use: str,
+    params: Iterable[str] | Mapping[str, object] = (),
+    *,
+    today: date | None = None,
+    registry: dict | None = None,
+) -> bool:
+    """Soporte POSITIVO: el ID exacto tiene entrada, `use` está acreditado y no hay objeción local con esos parámetros.
+
+    A diferencia de `problem`, un ID sin entrada o sin el uso acreditado NO es compatible."""
+    entry = lookup(provider, model, registry)
+    if entry is None or use not in entry.verified_uses:
+        return False
+    return problem(provider, model, use, params, today=today, registry=registry) is None
 
 
 class ModelUnavailable(HTTPException):

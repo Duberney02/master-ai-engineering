@@ -16,13 +16,18 @@ recovery agent) meet, as `ARCHITECTURE.md` requires. Flow:
 
 Not connected to endpoints or to the adaptive conductor. The public `TaskHoursResult` contract is unchanged; the
 evidence is internal.
+
+Session 13 – Refined reuses the post-estimation phase (steps 2-5) through `recover_consolidated`: the fan-in supplies
+the complete initial result (no `estimate_all`), its identity, order and cardinality are checked before selecting, and
+the agent runs in its local continuation mode (`store=False`, no `previous_response_id`). The historical `recover`
+keeps its initial pass, authorization and behaviour.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -35,7 +40,7 @@ from app.generation.agentic.agent_trace import AgentTrace
 from app.generation.agentic.estimation_agent import StatefulAuthorization
 from app.generation.agentic.estimation_tools import ReferenceSearchError, SearchOutcome, SearchSpec
 from app.generation.agentic.reference_ledger import ReferenceHit
-from app.generation.agentic.task_recovery_agent import RecoveryRunResult, TaskRecoveryAgent
+from app.generation.agentic.task_recovery_agent import ContinuationMode, RecoveryRunResult, TaskRecoveryAgent
 from app.generation.agentic.task_recovery_tools import HISTORICAL_TASK_CHUNK_TYPE, RecoveryTask, TaskDerivation
 from app.generation.rag.errors import RagError
 from app.generation.rag.retriever import NO_VECTOR_DISTANCE, ChunkRetriever, RetrievalFilters
@@ -43,9 +48,10 @@ from app.generation.rag.schemas import (
     TaskHoursEstimate,
     TaskHoursModuleInput,
     TaskHoursResult,
+    TaskHoursTaskInput,
     TaskNeighbor,
 )
-from app.generation.rag.task_hours import TaskHoursEstimator, weighted_consensus
+from app.generation.rag.task_hours import TaskHoursEstimator, TaskHoursOptions, weighted_consensus
 
 logger = structlog.get_logger(__name__)
 
@@ -63,7 +69,7 @@ class TaskReferenceSearcher:
     the toggles the conductor resolved for the initial pass, and the only filter is `chunk_type=historical_task`.
     """
 
-    def __init__(self, retriever: ChunkRetriever, toggles: RetrievalToggles) -> None:
+    def __init__(self, retriever: ChunkRetriever, toggles: RetrievalToggles | TaskHoursOptions) -> None:
         self._retriever = retriever
         self._toggles = toggles
 
@@ -338,6 +344,61 @@ class TaskRecoveryConductor:
             pending = on_initial(initial.model_copy(deep=True))  # a copy: the callback cannot alter the result
             if asyncio.iscoroutine(pending):
                 await pending
+        return await self._recover_phase(
+            flat,
+            initial,
+            toggles,
+            authorization=authorization,
+            remaining_seconds=remaining_seconds,
+            trace=trace,
+            continuation="stored",
+        )
+
+    async def recover_consolidated(
+        self,
+        modules: list[TaskHoursModuleInput],
+        initial: TaskHoursResult,
+        options: TaskHoursOptions,
+        *,
+        authorization: StatefulAuthorization | None,
+        remaining_seconds: float | None = None,
+        trace: AgentTrace | None = None,
+    ) -> RecoveryOutcome:
+        """Refined entry (fan-in): recovery over an initial result ALREADY computed by the branches.
+
+        Never calls `estimate_all`. Checks cardinality, identity and order of `initial` against `modules` BEFORE any
+        selection or provider call (`RecoveryConsistencyError("initial_result_misaligned")`). Selection, the single
+        joint recovery and the atomic consolidation are the historical ones; the agent uses the local continuation
+        (`store=False`, no `previous_response_id`) and the search reuses the effective `options` snapshot.
+        """
+        flat = [(module.name, task) for module in modules for task in module.tasks]
+        if len(flat) != len(initial.tasks) or any(
+            (module_name, task.name) != (estimate.module, estimate.task)
+            for (module_name, task), estimate in zip(flat, initial.tasks, strict=False)
+        ):
+            raise RecoveryConsistencyError("initial_result_misaligned")
+        return await self._recover_phase(
+            flat,
+            initial,
+            options,
+            authorization=authorization,
+            remaining_seconds=remaining_seconds,
+            trace=trace,
+            continuation="local",
+        )
+
+    async def _recover_phase(
+        self,
+        flat: Sequence[tuple[str, TaskHoursTaskInput]],
+        initial: TaskHoursResult,
+        toggles: RetrievalToggles | TaskHoursOptions,
+        *,
+        authorization: StatefulAuthorization | None,
+        remaining_seconds: float | None,
+        trace: AgentTrace | None,
+        continuation: ContinuationMode,
+    ) -> RecoveryOutcome:
+        """Shared post-estimation phase: selection of `has_match=false`, at most one joint run, atomic merge."""
         candidates = select_candidates(initial)
         if not candidates:
             logger.info("task_recovery_not_needed", tasks=len(initial.tasks))
@@ -360,7 +421,13 @@ class TaskRecoveryConductor:
             weighted_consensus,
         )
         trace = trace if trace is not None else AgentTrace()  # a caller-owned trace survives failures
-        run = await agent.run(selected, authorization=authorization, trace=trace, remaining_seconds=remaining_seconds)
+        run = await agent.run(
+            selected,
+            authorization=authorization,
+            trace=trace,
+            remaining_seconds=remaining_seconds,
+            continuation=continuation,
+        )
         return self._consolidate(initial, selected, selected_view, index_by_task_id, run)
 
     @staticmethod

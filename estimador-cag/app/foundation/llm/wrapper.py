@@ -131,16 +131,42 @@ def estimate_cost(settings: Settings, result: Completion) -> float | None:
     return token_cost_usd(price, result.input_tokens, result.output_tokens)
 
 
+def target_chain(settings: Settings, model: str, allow_fallback: bool):
+    """Destinos (proveedor, modelo) que puede alcanzar una llamada: el primario y, si procede, el fallback."""
+    # El proveedor lo indica el modelo (un crítico de Anthropic puede convivir con un primario de OpenAI).
+    yield provider_for_model(model, settings.llm_provider), model
+    if allow_fallback and settings.fallback_provider:
+        yield settings.fallback_provider, settings.fallback_model
+
+
+def ensure_explicit_effort(settings: Settings, model: str, allow_fallback: bool) -> None:
+    """`reasoning_effort` EXPLÍCITO por llamada (Session 13 – Refined, A01-R2 H03): falla cerrado ANTES de la caché y
+    del SDK si algún destino de la cadena no lo recibiría o lo rechaza.
+
+    * Solo el adaptador de OpenAI envía `reasoning_effort`: un destino Anthropic (primario o fallback) lo descartaría en
+      silencio y serviría otra configuración, así que se bloquea.
+    * Cada destino OpenAI de la cadena, también el fallback, pasa la comprobación F10 con las opciones que recibiría su
+      SDK. Sin esto, un fallback incompatible solo se detectaba tras leer la caché y despachar el primario.
+
+    No sustituye ningún modelo ni desactiva el fallback: la llamada se rechaza con `ModelUnavailable` saneado. La
+    configuración global (`LLM_REASONING_EFFORT` sin esfuerzo por llamada) no pasa por aquí y conserva su contrato.
+    """
+    for provider, target in target_chain(settings, model, allow_fallback):
+        if provider != "openai":
+            logger.warning("model_unavailable", provider=provider, model=target, use="explicit_reasoning_effort")
+            raise lifecycle.ModelUnavailable(
+                f"El destino '{target}' no admite reasoning_effort explícito. Cambia la configuración de modelos."
+            )
+        lifecycle.ensure_usable(provider, target, "text", openai_request_options(settings))
+
+
 class LLMWrapper:
     def __init__(self, settings: Settings, cache: EstimationCache | None = None):
         self.settings = settings
         self.cache = cache or EstimationCache(settings)
 
     def targets(self, model: str, allow_fallback: bool):
-        # El proveedor lo indica el modelo (un crítico de Anthropic puede convivir con un primario de OpenAI).
-        yield provider_for_model(model, self.settings.llm_provider), model
-        if allow_fallback and self.settings.fallback_provider:
-            yield self.settings.fallback_provider, self.settings.fallback_model
+        yield from target_chain(self.settings, model, allow_fallback)
 
     def key(
         self,

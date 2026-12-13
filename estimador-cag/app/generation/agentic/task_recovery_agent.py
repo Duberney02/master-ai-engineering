@@ -18,6 +18,18 @@ Differences from the component loop (by design):
 * The scope is the list of SELECTED tasks (no transcript reaches the model).
 * `completed` does NOT require a derivation: leaving every task unresolved is a legitimate, honest ending.
 * The run only reports; consolidation is the conductor's job, and only a `completed` run may be applied (atomic).
+
+Continuation modes (Session 13 – Refined, SR-D07):
+
+* `stored` (default, the historical S12 contract, unchanged): `store=True` and `previous_response_id`.
+* `local` (Refined only): every call sends `store=False`, never `previous_response_id`, and asks for
+  `reasoning.encrypted_content`; each continuation carries locally the full context (user input, the output items of
+  the previous responses with their reasoning items, and the `function_call_output` items with the same `call_id`).
+  Before the first call the adapter must declare `supports_local_continuation` and the exact destination must have
+  POSITIVE support (`lifecycle.supports(..., LOCAL_CONTINUATION)`, A01-R2 H04) and accept the payload (F10
+  lifecycle); otherwise the run is rejected with zero dispatches. No real model is accredited for this mode. If a
+  response needing a continuation lacks the encrypted reasoning, the run stops BEFORE the next call (no fallback to
+  the stored mode).
 """
 
 from __future__ import annotations
@@ -26,12 +38,14 @@ import asyncio
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 import structlog
 from fastapi import HTTPException
 
 from app.config import ModelPrice, Settings
-from app.foundation.llm.responses import ResponsesClient
+from app.foundation.llm import lifecycle
+from app.foundation.llm.responses import ResponsesClient, ResponsesRequestError, build_request
 from app.foundation.prompts.task_recovery import DEFAULT_TASK_RECOVERY_PROMPT_VERSION, load_task_recovery_instructions
 from app.generation.agentic.agent_trace import AgentTrace, TraceAction, TraceStep, sanitize_arguments
 from app.generation.agentic.estimation_agent import (
@@ -58,6 +72,10 @@ from app.generation.agentic.task_recovery_tools import (
 from app.generation.agentic.tool_dispatcher import ToolOutcome
 
 logger = structlog.get_logger(__name__)
+
+ContinuationMode = Literal["stored", "local"]
+ENCRYPTED_REASONING = "reasoning.encrypted_content"
+LOCAL_CONTINUATION_UNAVAILABLE = "local_continuation_unavailable"
 
 
 @dataclass
@@ -147,9 +165,13 @@ class TaskRecoveryAgent:
         authorization: StatefulAuthorization | None,
         trace: AgentTrace | None = None,
         remaining_seconds: float | None = None,
+        continuation: ContinuationMode = "stored",
     ) -> RecoveryRunResult:
         """Run the loop once over the selected tasks. Cancellation propagates (the passed `trace` keeps the evidence);
-        after the configuration checks every other ending is a result with its `stopped_reason`."""
+        after the configuration checks every other ending is a result with its `stopped_reason`.
+
+        `continuation="local"` is the Refined mode (see the module docstring); its compatibility is checked here,
+        before any provider call, and an incompatible adapter or destination raises `AgentConfigurationError`."""
         if authorization is None or not authorization.reference.strip():
             raise AgentConfigurationError(
                 "stateful execution requires an explicit authorization of the usage context "
@@ -157,8 +179,13 @@ class TaskRecoveryAgent:
             )
         if not tasks:
             raise AgentConfigurationError("the recovery agent needs at least one selected task")
+        if continuation not in ("stored", "local"):
+            raise AgentConfigurationError("unknown continuation mode")
+        local = continuation == "local"
+        if local:
+            self._ensure_local_continuation()
         trace = trace if trace is not None else AgentTrace()
-        trace.model, trace.store = self._model, True
+        trace.model, trace.store = self._model, not local
         instructions = self._instructions
         trace.prompt_version, trace.prompt_sha256 = instructions.version, instructions.sha256
         trace.stateful_context, trace.stateful_authorization = authorization.data_context, authorization.reference
@@ -171,20 +198,58 @@ class TaskRecoveryAgent:
             budget = min(budget, max(remaining_seconds, 0.0))
         deadline = started + budget
         try:
-            await self._loop(tasks, dispatcher, state, trace, loop, deadline)
+            await self._loop(tasks, dispatcher, state, trace, loop, deadline, local=local)
         except asyncio.CancelledError:
             trace.stopped_reason, trace.error_kind = "cancelled", "cancelled"
             logger.info("task_recovery_run_cancelled", run_id=trace.run_id, iterations=state.iterations)
             raise
-        return self._result(tasks, state, trace, dispatcher, int((loop.time() - started) * 1000))
+        return self._result(tasks, state, trace, dispatcher, int((loop.time() - started) * 1000), store=not local)
+
+    def _local_request(self, **extra) -> dict:
+        return {
+            "model": self._model,
+            "instructions": self._instructions.text,
+            "tools": self._tools,
+            "store": False,
+            "include": [ENCRYPTED_REASONING],
+            "reasoning_effort": self._effort,
+            "reasoning_summary": "auto",
+            **extra,
+        }
+
+    def _ensure_local_continuation(self) -> None:
+        """Fail closed BEFORE any dispatch when the local continuation cannot be guaranteed."""
+        if getattr(self._client, "supports_local_continuation", False) is not True:
+            raise AgentConfigurationError("the provider adapter does not support local continuation")
+        try:
+            payload = build_request(input=[], **self._local_request())
+        except ResponsesRequestError:
+            raise AgentConfigurationError("local continuation request is invalid") from None
+        params = {**payload, "reasoning_effort": (payload.get("reasoning") or {}).get("effort")}
+        # A01-R2 H04: positive support of the exact destination is required; the absence of known objections (an
+        # unknown or unverified ID) is not enough. The historical `responses` checks still apply on top of it.
+        if lifecycle.problem("openai", self._model, "responses", params) is not None or not lifecycle.supports(
+            "openai", self._model, lifecycle.LOCAL_CONTINUATION, params
+        ):
+            raise AgentConfigurationError("the destination does not support local continuation")
+
+    @staticmethod
+    def _continuable(result) -> bool:
+        """Every reasoning item must come back encrypted to be replayed with `store=False`."""
+        return all(
+            isinstance(item.get("encrypted_content"), str) and item["encrypted_content"]
+            for item in result.output_items
+            if item.get("type") == "reasoning"
+        )
 
     # --- the loop --------------------------------------------------------------------------------------------------
 
-    async def _loop(self, tasks, dispatcher, state, trace, loop, deadline) -> None:
+    async def _loop(self, tasks, dispatcher, state, trace, loop, deadline, *, local: bool = False) -> None:
         content = _wrap_tasks(tasks)
         instructions = self._instructions
         pending_input: list[dict] = [{"role": "user", "content": content}]
         previous_response_id: str | None = None
+        history: list[dict] = list(pending_input)  # local mode: the whole context travels in every request
         fixed = estimate_tokens(instructions.text + json.dumps(self._tools))
         next_input_estimate = fixed + estimate_tokens(content)
         while state.stop is None:
@@ -198,18 +263,25 @@ class TaskRecoveryAgent:
             trace.steps.append(step)
             call_started = loop.time()
             try:
-                result = await self._client.create(
-                    model=self._model,
-                    input=pending_input,
-                    instructions=instructions.text,
-                    tools=self._tools,
-                    previous_response_id=previous_response_id,
-                    store=True,
-                    reasoning_effort=self._effort,
-                    reasoning_summary="auto",
-                    max_output_tokens=max_output_tokens,
-                    timeout_seconds=call_timeout,
-                )
+                if local:
+                    result = await self._client.create(
+                        **self._local_request(
+                            input=list(history), max_output_tokens=max_output_tokens, timeout_seconds=call_timeout
+                        )
+                    )
+                else:
+                    result = await self._client.create(
+                        model=self._model,
+                        input=pending_input,
+                        instructions=instructions.text,
+                        tools=self._tools,
+                        previous_response_id=previous_response_id,
+                        store=True,
+                        reasoning_effort=self._effort,
+                        reasoning_summary="auto",
+                        max_output_tokens=max_output_tokens,
+                        timeout_seconds=call_timeout,
+                    )
             except HTTPException as exc:
                 step.status, step.error = "error", f"provider_{exc.status_code}"
                 step.duration_ms = int((loop.time() - call_started) * 1000)
@@ -253,9 +325,17 @@ class TaskRecoveryAgent:
             if EstimationAgent._budget_exhausted(self._policy, state):
                 EstimationAgent._skip_all(step, result, "budget")
                 break
+            if local and not self._continuable(result):
+                # The next call could not carry the reasoning context: stop BEFORE dispatching it (no stored fallback).
+                EstimationAgent._skip_all(step, result, "continuation")
+                state.stop, state.error_kind = "provider_error", LOCAL_CONTINUATION_UNAVAILABLE
+                break
             outputs = await self._run_tools(result, step, dispatcher, state, loop, deadline)
             if state.stop is not None:
                 break
+            if local:
+                history.extend(result.output_items)
+                history.extend(outputs)
             pending_input = outputs
             next_input_estimate = state.last_context_tokens + sum(
                 estimate_tokens(item["output"]) + 50 for item in outputs
@@ -326,7 +406,7 @@ class TaskRecoveryAgent:
 
     # --- result ----------------------------------------------------------------------------------------------------
 
-    def _result(self, tasks, state, trace, dispatcher, duration_ms) -> RecoveryRunResult:
+    def _result(self, tasks, state, trace, dispatcher, duration_ms, *, store: bool = True) -> RecoveryRunResult:
         assert state.stop in STOPPED_REASONS, state.stop
         trace.stopped_reason, trace.error_kind = state.stop, state.error_kind
         logger.info(
@@ -343,7 +423,7 @@ class TaskRecoveryAgent:
             cost_usd=state.cost_usd,
             duration_ms=duration_ms,
             model=self._model,
-            store=True,
+            store=store,
         )
         return RecoveryRunResult(
             stopped_reason=state.stop,
@@ -364,8 +444,8 @@ class TaskRecoveryAgent:
             cost_usd=state.cost_usd,
             duration_ms=duration_ms,
             model=self._model,
-            store=True,
+            store=store,
         )
 
 
-__all__ = ["RecoveryRunResult", "TaskRecoveryAgent"]
+__all__ = ["ContinuationMode", "RecoveryRunResult", "TaskRecoveryAgent"]

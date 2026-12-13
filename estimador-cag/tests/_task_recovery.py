@@ -5,8 +5,12 @@ limits, trace), NOT the semantic quality of any model or of the real retrieval.
 """
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date
 
 from app.config import Settings
+from app.foundation.llm import lifecycle
 from app.foundation.llm.responses import ResponsesClient
 from app.generation.agentic.estimation_agent import StatefulAuthorization
 from app.generation.agentic.estimation_tools import SearchOutcome
@@ -18,6 +22,44 @@ from tests._agent_fakes import function_call_item, make_response
 
 PRICES = {"gpt-5": {"input": 1.25, "cached_input": 0.125, "output": 10.0}}
 AUTH = StatefulAuthorization("synthetic", "owner-authorization-test")
+
+# A01-R2 H04: destination of the Refined local continuation in tests. A FICTITIOUS ID registered only inside the test
+# (or the `--stub` runner): fakes never accredit a real model for `lifecycle.LOCAL_CONTINUATION`.
+LOCAL_MODEL = "stub-local-continuation"
+LOCAL_PRICES = {LOCAL_MODEL: PRICES["gpt-5"]}
+
+
+def local_continuation_entry(**changes) -> lifecycle.ModelEntry:
+    base = {
+        "provider": "openai",
+        "model": LOCAL_MODEL,
+        "kind": "alias",
+        "source": "tests (fake SDK, not a provider verification)",
+        "verified_on": date(2026, 12, 9),
+        "verified_uses": frozenset({lifecycle.LOCAL_CONTINUATION}),
+    }
+    return lifecycle.ModelEntry(**{**base, **changes})
+
+
+@contextmanager
+def registered_local_destination(entry: lifecycle.ModelEntry | None = None) -> Iterator[lifecycle.ModelEntry]:
+    """Registers the fictitious destination in the F10 registry for the block and restores the registry afterwards."""
+    entry = entry or local_continuation_entry()
+    key = (entry.provider, entry.model)
+    previous = lifecycle.REGISTRY.get(key)
+    lifecycle.REGISTRY[key] = entry
+    try:
+        yield entry
+    finally:
+        if previous is None:
+            lifecycle.REGISTRY.pop(key, None)
+        else:
+            lifecycle.REGISTRY[key] = previous
+
+
+def local_settings(**kw) -> Settings:
+    """Settings whose agent uses the fictitious local-continuation destination (with its price)."""
+    return settings(**{"agent_model": LOCAL_MODEL, "model_prices": {**PRICES, **LOCAL_PRICES}, **kw})
 
 
 def settings(**kw) -> Settings:

@@ -25,10 +25,11 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import structlog
+from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from app.config import Settings
+from app.config import ReasoningEffortSetting, Settings
 
 logger = structlog.get_logger(__name__)
 
@@ -187,6 +188,51 @@ async def _resolve_effective(settings: Settings) -> Settings:
         elif knob == "fallback_model":
             update["fallback_provider"] = provider
     return settings.model_copy(update=update) if update else settings
+
+
+class GenerationTarget(BaseModel):
+    """Destino efectivo de generación CONGELADO (Session 13 – Refined, A01-R2 H05). Serializable para un checkpoint.
+
+    Fija lo que decide a qué destino va una llamada y con qué opciones: proveedor, modelo (también cuando la tarea no
+    tiene modelo propio y hereda el primario efectivo), temperatura, esfuerzo de razonamiento y fallback. Reanudar un
+    flujo tras un override de runtime, otro proceso u otro `.env` conserva este destino; la compatibilidad F10 se sigue
+    comprobando en cada llamada antes de la caché o del SDK. Los flujos históricos no lo usan.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: Literal["openai", "anthropic"]
+    model: str = Field(min_length=1, max_length=100)
+    send_temperature: bool
+    reasoning_effort: ReasoningEffortSetting | None = None
+    fallback_provider: Literal["openai", "anthropic"] | None = None
+    fallback_model: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @classmethod
+    def resolve(cls, settings: Settings, model: str | None) -> "GenerationTarget":
+        """Destino de una tarea con `model` propio, o del primario efectivo si es `None`, sobre settings efectivos."""
+        chosen = model or settings.effective_model()
+        return cls(
+            provider=provider_for_model(chosen, settings.llm_provider),
+            model=chosen,
+            send_temperature=settings.llm_send_temperature,
+            reasoning_effort=settings.llm_reasoning_effort,
+            fallback_provider=settings.fallback_provider,
+            fallback_model=settings.fallback_model if settings.fallback_provider else None,
+        )
+
+    def apply(self, settings: Settings) -> Settings:
+        """Copia de `settings` con este destino: los overrides vigentes no lo cambian."""
+        return settings.model_copy(
+            update={
+                "llm_provider": self.provider,
+                "llm_model": self.model,
+                "llm_send_temperature": self.send_temperature,
+                "llm_reasoning_effort": self.reasoning_effort,
+                "fallback_provider": self.fallback_provider,
+                "fallback_model": self.fallback_model,
+            }
+        )
 
 
 async def task_model(settings: Settings, knob: str) -> str | None:

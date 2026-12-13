@@ -42,12 +42,18 @@ def build_structure_messages(query: EstimationQuery) -> list[dict[str, str]]:
 
 
 async def generate_structure(
-    query: EstimationQuery, *, generate: Generator, model: str | None = None
+    query: EstimationQuery, *, generate: Generator, model: str | None = None, reasoning_effort: str | None = None
 ) -> StructureResult:
-    """Módulos y tareas del brief, sin horas. Cualquier fallo (proveedor o salida inválida) es `GenerationError`."""
+    """Módulos y tareas del brief, sin horas. Cualquier fallo (proveedor o salida inválida) es `GenerationError`.
+
+    `reasoning_effort` solo lo usa Refined (mapa de esfuerzo por complejidad); omitido, las opciones enviadas al
+    generador son las históricas. Un destino retirado o incompatible (F10) llega, como cualquier fallo, envuelto en
+    `GenerationError` (causa `ModelUnavailable`) y sin despacho ni lectura de caché."""
     options: dict = {"max_tokens": _STRUCTURE_MAX_TOKENS}
     if model:
         options["model"] = model
+    if reasoning_effort is not None:
+        options["reasoning_effort"] = reasoning_effort
     try:
         draft, _ = await generate_structured(generate, build_structure_messages(query), StructureDraft, **options)
     except Exception as exc:
